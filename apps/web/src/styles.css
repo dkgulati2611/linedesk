@@ -413,6 +413,16 @@ button { font: inherit; }
 .bkc-t { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .bkc-t b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bkc-t span { font-size: 12px; color: var(--ink-muted); }
+/* A text the assistant sent the caller (SentTexts.tsx): the booking card's shape, a message icon in the tile, the exact text. */
+.txl .bkc-date { color: var(--ink-muted); }
+.txl .bkc-t p { margin: 2px 0 0; font-size: 13px; line-height: 18px; color: var(--ink-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A text's editor, open in its row (Texts.tsx): the fields, the preview of the whole text as the caller gets it, Cancel and Save. */
+.txt-editor { display: grid; gap: 12px; padding: 4px 0 12px; }
+.txt-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.txt-preview { display: grid; gap: 4px; padding: 10px 12px; background: var(--surface-hover); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.txt-preview-label { font-size: 12px; font-weight: 500; color: var(--ink-muted); }
+.txt-preview p { margin: 0; font-size: 13px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.txt-preview p.txt-preview-written { color: var(--ink-muted); }
 .sumcard { display: grid; gap: 16px; padding: 18px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .sum-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sum-h .k-icon { color: var(--signal); }
@@ -806,6 +816,11 @@ body { font-size: 13px; }
 .ob-count { margin-left: auto; font-size: 12px; color: var(--ink-muted); }
 /* The setup pages' account menu (shell/SetupAccountMenu.tsx): a round button with the person's initials, last in the top bar. On a phone the step count shortens to "1/7", the brand shows its mark only and "Set up with AI" its agents' marks (the words stay its name and tooltip). */
 .ob-count-short { display: none; font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+/* The setup pages' language (onboarding/SetupLanguage.tsx): a quiet select, no frame until hovered or focused, the small control height (beats `.ob .k-select-btn`, the onboarding's fields). On a phone only the globe and the arrow. */
+.ob-lang { flex: none; }
+.ob-top .ob-lang .k-select-btn { height: var(--control-h-sm); border-color: transparent; background: transparent; color: var(--ink-muted); }
+.ob-top .ob-lang .k-select-btn:hover:not(:disabled), .ob-top .ob-lang .k-select.open .k-select-btn { background: var(--surface-hover); color: var(--ink); }
+.ob-top .ob-lang .k-select-btn:focus-visible { border-color: var(--focus); }
 .ob-me { flex: none; width: auto; }
 .ob-me-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-full); background: transparent; cursor: pointer; }
 .ob-me-btn:hover, .ob-me-btn[aria-expanded="true"] { background: var(--surface-hover); }
@@ -836,7 +851,7 @@ body { font-size: 13px; }
    tooltips keep their keys where a pointer hovers; the "Next time, press …" tips stay off too (shell/useToast.ts). */
 @media (hover: none) and (pointer: coarse) { button .k-kbds { display: none; } }
 /* On a phone the long step count is out of sight only: screen readers still read it (the short one is aria-hidden). */
-@media (max-width: 719px) { .ob h1 { font-size: 23px; line-height: 29px; } .ob-count { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } .ob-top > b { display: none; } .ob-top .ws-mark { margin-right: auto; } .ob-count-short { display: inline; } .ob-top .ob-agent .ai-marks { display: none; } .ob-top .ob-agent .ai-spark { display: inline-block; } .ob-agent { min-width: 0; } .ob-agent .ai-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ob-top .ob-exit-full { display: none; } .ob-top .ob-exit-short { display: inline-flex; } .ob-count.ob-count-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: inline; margin-left: 0; } }
+@media (max-width: 719px) { .ob h1 { font-size: 23px; line-height: 29px; } .ob-count { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } .ob-top > b { display: none; } .ob-top .ws-mark { margin-right: auto; } .ob-count-short { display: inline; } .ob-top .ob-agent .ai-marks { display: none; } .ob-top .ob-agent .ai-spark { display: inline-block; } .ob-agent { min-width: 0; } .ob-agent .ai-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ob-top .ob-exit-full { display: none; } .ob-top .ob-lang .k-select-value { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } .ob-top .ob-exit-short { display: inline-flex; } .ob-count.ob-count-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: inline; margin-left: 0; } }
 
 .sum-grid { grid-template-columns: minmax(0, 1fr); }
 
@@ -1588,7 +1603,11 @@ dd.copy:hover { text-decoration: underline; text-underline-offset: 2px; }
 .fc { display: grid; gap: 8px; }
 /* The number card's Change area (ForwardingCheck, rows): the field, the lookup's words and the carrier pickers. */
 .fc-change { display: grid; gap: 8px; }
+/* Its number field: the row above already says "Your number", so the field's label is for screen readers only. */
+.fc-number-in-row > .k-field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 /* Check forwarding, then the one thing to do first, with its "?" (the phone checklist). */
+/* The grey "Simulated, nothing was dialed. …" after a check result: a sentence that wraps with the result. */
+.fc-simulated { white-space: normal; }
 .fc-check { flex-wrap: wrap; gap: 8px 12px; }
 .fc-screening { display: inline-flex; align-items: center; gap: 4px; }
 

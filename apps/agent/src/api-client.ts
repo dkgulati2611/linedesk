@@ -9,6 +9,7 @@ import {
   TOOL_MAX_WAIT_MS,
   withoutBrokenText,
 } from '@linedesk/actions'
+import { isIP } from 'node:net'
 import type { z } from 'zod'
 
 /** No action takes long; a hung request must not hold up a call or its hang-up. */
@@ -35,6 +36,8 @@ const TRANSCRIPT_TIMEOUT_MS = 30_000
 const SLOW_ACTIONS: Record<string, number> = {
   [LOOKUP_ACTION]: LOOKUP_TIMEOUT_MS,
   'call.correctTranscript': TRANSCRIPT_TIMEOUT_MS,
+  // The API waits up to 10 s for the text provider (TEXT_SEND_TIMEOUT_MS), plus its own work.
+  'message.sendText': 15_000,
 }
 const timeoutOf = (name: string) =>
   CALENDAR_ACTIONS.has(name) ? CALENDAR_TIMEOUT_MS : (SLOW_ACTIONS[name] ?? REQUEST_TIMEOUT_MS)
@@ -139,9 +142,69 @@ export function createApiClient({ baseUrl, token, fetch: doFetch = fetch }: ApiC
   }
 }
 
-/** Reads the API settings from the environment; throws naming the variable that is missing. */
+const DEFAULT_API_URL = 'http://localhost:3100'
+
+/** 127/8, 10/8, 172.16/12, 192.168/16, 100.64/10 (shared, as Tailscale uses), ::1 and fc00::/7. */
+function isPrivateOrLoopback(host: string): boolean {
+  if (isIP(host) === 4) {
+    const [a, b] = host.split('.').map(Number) as [number, number]
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    )
+  }
+  if (isIP(host) === 6) return host === '::1' || /^f[cd][0-9a-f]{2}:/i.test(host)
+  return false
+}
+
+/**
+ * Why the agent must not send its token to this API address, or null. Plain http only to a loopback or private
+ * address, `localhost`, a single-label name (a compose service such as `proxy`) or a name under `.internal` (the
+ * top-level domain kept for private networks, never on the internet: Railway's `proxy.railway.internal`): anywhere
+ * else the token would cross the internet unencrypted, e.g. with AGENT_PUBLIC_ENTRY=on and an `http://` address by
+ * mistake.
+ */
+export function apiUrlProblem(url: string = DEFAULT_API_URL): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return `LINEDESK_API_URL is not a valid address: ${url}`
+  }
+  if (parsed.protocol === 'https:') return null
+  if (parsed.protocol !== 'http:') return `LINEDESK_API_URL must start with https:// or http://, not ${parsed.protocol}`
+  const host = parsed.hostname.replace(/^\[|\]$/g, '')
+  const singleLabel = isIP(host) === 0 && !host.includes('.')
+  const privateName = isIP(host) === 0 && host.toLowerCase().replace(/\.$/, '').endsWith('.internal')
+  if (host === 'localhost' || host.endsWith('.localhost') || singleLabel || privateName || isPrivateOrLoopback(host))
+    return null
+  return `LINEDESK_API_URL=${url} sends the agent token unencrypted over the internet. Use https://${parsed.host}, or plain http only to a private address or a service name on the same network (http://proxy:3100, http://proxy.railway.internal:3100).`
+}
+
+/**
+ * The API's address: LINEDESK_API_URL, else LINEDESK_API_HOST (a host, host:port, or an IPv6 address) on the private network as
+ * `http://<host>:3100` (the internal listener's port), for platforms that hand out only a host name (Render's
+ * `fromService ... property: host`), else localhost.
+ */
+export function apiUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.LINEDESK_API_URL) return env.LINEDESK_API_URL
+  const host = env.LINEDESK_API_HOST?.trim()
+  if (!host) return DEFAULT_API_URL
+  // An IPv6 literal goes into brackets: fd12::7 -> [fd12::7]:3100; [fd12::7]:4000 stays as it is.
+  if (isIP(host) === 6) return `http://[${host}]:3100`
+  if (/^\[[^\]]+\]$/.test(host)) return `http://${host}:3100`
+  return /:\d+$/.test(host) ? `http://${host}` : `http://${host}:3100`
+}
+
+/** Reads the API settings from the environment; throws naming the variable that is missing or unsafe. */
 export function apiClientFromEnv(env: NodeJS.ProcessEnv = process.env): ApiClient {
   const token = env.AGENT_API_TOKEN
   if (!token) throw new Error('AGENT_API_TOKEN is not set')
-  return createApiClient({ baseUrl: env.LINEDESK_API_URL ?? 'http://localhost:3100', token })
+  const baseUrl = apiUrlFromEnv(env)
+  const problem = apiUrlProblem(baseUrl)
+  if (problem) throw new Error(problem)
+  return createApiClient({ baseUrl, token })
 }

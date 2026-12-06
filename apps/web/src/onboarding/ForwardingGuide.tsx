@@ -10,12 +10,16 @@ import {
   forwardingCountries,
   forwardingGuideById,
   forwardingInstructions,
+  type ForwardingPath,
+  forwardingPath,
   guideCountry,
   guideInCountry,
+  guideKindForLine,
   guideKindLabels,
   guideModes,
   guidesForCountry,
   hasForwardingCountry,
+  isFallbackGuide,
   OTHER_COUNTRY,
   phoneCountryName,
   preselectForwardingCountry,
@@ -27,13 +31,13 @@ import { Fragment, type KeyboardEvent, useCallback, useEffect, useId, useMemo, u
 import { intlLocale } from '../i18n/format.ts'
 import { i18n } from '../i18n/index.tsx'
 import { useWorkspaceSettings } from '../settings/settings-api.ts'
-import { useAssistants } from '../store.tsx'
+import { useAssistantName, useAssistants } from '../store.tsx'
 import { ExternalLink } from '../ui/AppLink.tsx'
 import { optionGroups } from '../ui/controls.tsx'
 import { FoldOut } from '../ui/FoldOut.tsx'
 import { useActiveOptionInView, useAnchoredList } from '../ui/floating.ts'
 import { Card } from '../ui/form.tsx'
-import { cx, Icon } from '../ui/kit.tsx'
+import { Button, cx, Icon } from '../ui/kit.tsx'
 import { SettingRow, SettingRows } from '../ui/SettingRow.tsx'
 import { encodeQr, qrPath } from '../ui/qr.ts'
 import { useMediaQuery } from '../ui/useMediaQuery.ts'
@@ -42,6 +46,7 @@ import { dialPath } from './flow.ts'
 import { type GuidePickedBy, ownerPick } from './forwarding-check.ts'
 import './forwarding-guide.css'
 import { readStored, writeStored } from '../safeStorage.ts'
+import { usePhoneFormat } from '../workspaceLocale.ts'
 
 const guideKey = (numberId: string) => `linedesk.forwardingGuide.${numberId}`
 const guideByKey = (numberId: string) => `linedesk.forwardingGuideBy.${numberId}`
@@ -135,7 +140,9 @@ export function useForwardingPick(number: { id: string; e164: string }) {
     if (home) setCountry(home)
     setGuideId(id, by)
   }
-  return { country, setCountry, guide, guideId: guide?.id ?? null, setGuide, pickedByOwner }
+  // The business line's type from the carrier lookup (ForwardingCheck `onLineType`): the list and the steps follow it.
+  const [lineType, setLineType] = useState<string | null>(null)
+  return { country, setCountry, guide, guideId: guide?.id ?? null, setGuide, pickedByOwner, lineType, setLineType }
 }
 
 /** `group`: the heading the item is listed under (Carriers, Phone systems); consecutive items share one. */
@@ -320,17 +327,20 @@ export function CarrierPicker({
   id,
   label,
   country,
+  lineType,
 }: {
   value: string | null
   onChange: (guideId: string) => void
   id: string
   label?: string
   country: string
+  /** The business line's type from the carrier lookup: carriers of its kind are listed first. */
+  lineType?: string | null
 }) {
   const t = useT()
   const items = useCallback(
     (query: string) =>
-      searchForwardingGuides(query, country).map(g => ({
+      searchForwardingGuides(query, country, lineType).map(g => ({
         id: g.id,
         name: g.name,
         description: guideDescription(g, t),
@@ -339,9 +349,13 @@ export function CarrierPicker({
             ? t('onboarding.forwarding.groupSystems')
             : t('onboarding.forwarding.groupCarriers'),
       })),
-    [country, t],
+    [country, t, lineType],
   )
-  const fallback = guidesForCountry(country).find(g => g.kind === 'mobile' && /other-mobile$/.test(g.id))
+  // The catch-all of the line's kind ("Another landline carrier" for a landline), else the cell one.
+  const fallbacks = guidesForCountry(country).filter(isFallbackGuide)
+  const fallback =
+    (guideKindForLine(lineType) === 'landline' ? fallbacks.find(g => g.kind === 'landline') : undefined) ??
+    fallbacks.find(g => g.kind === 'mobile' && /other-mobile$/.test(g.id))
   return (
     <SearchPicker
       id={id}
@@ -384,6 +398,7 @@ export function GuidePickers({
   onCountry,
   guideId,
   onGuide,
+  lineType,
 }: {
   id: string
   label?: string
@@ -391,6 +406,8 @@ export function GuidePickers({
   onCountry: (country: string) => void
   guideId: string | null
   onGuide: (guideId: string) => void
+  /** The business line's type from the carrier lookup (CarrierPicker). */
+  lineType?: string | null
 }) {
   const t = useT()
   const otherDescription = t('onboarding.forwarding.otherCountryDescription')
@@ -411,7 +428,7 @@ export function GuidePickers({
         listLabel={t('common.phone.countries')}
         empty={t('onboarding.forwarding.countryEmpty', { other: t('onboarding.forwarding.otherCountry') })}
       />
-      <CarrierPicker id={id} label={label} value={guideId} onChange={onGuide} country={country} />
+      <CarrierPicker id={id} label={label} value={guideId} onChange={onGuide} country={country} lineType={lineType} />
     </div>
   )
 }
@@ -467,18 +484,31 @@ export function ForwardingSteps({
   country,
   compact,
   testable = true,
+  lineType,
+  onMode,
 }: {
   guide: ForwardingGuide
   mode: ForwardingMode
   e164: string
+  /**
+   * The business line's type from the carrier lookup: the heading speaks of the phone the line is (a desk phone for a
+   * landline, a cell phone for a mobile), and a cell carrier's codes picked for a landline (or the other way) say so.
+   */
+  lineType?: string | null
   /** The country picked, which decides how the number is written in the codes. */
   country?: string
   compact?: boolean
   /** "Check forwarding" follows the steps (owners and admins): a phone system's steps end with "Then test forwarding". */
   testable?: boolean
+  /**
+   * Switches the number's way (owners and admins): to the other forwarding mode, or to giving out the assistant's own
+   * number ('new'). Without it the other ways are only said, not offered as a button.
+   */
+  onMode?: (mode: ForwardingMode | 'new') => void
 }) {
   const t = useT()
-  const steps = forwardingInstructions(guide, mode, e164, country, i18n())
+  const way = forwardingPath(guide, mode)
+  const steps = way.kind === 'steps' ? forwardingInstructions(guide, mode, e164, country, i18n()) : null
   // The way that works on every phone is typing the code in the Phone app: an iPhone blocks links that turn on call
   // forwarding (Apple's call forwarding guide), so a tel: link (Dial, the QR code) is only an extra for Android. A
   // laptop shows a QR code (folded away) that opens the dialer on an Android phone.
@@ -486,26 +516,26 @@ export function ForwardingSteps({
   const path = dialPath(navigator.userAgent, navigator.maxTouchPoints ?? 0, coarse)
 
   const system = guide.kind === 'phone_system'
-  if (!steps) {
-    // A phone system that forwards only the other kind of call: say which one fits, so the owner can switch the mode.
-    const other = guideModes(guide)[0]
-    return (
-      <Card className="fg-guide">
-        <p className="fg-none">{guide.note ?? t('onboarding.forwarding.noSteps', { carrier: guide.name })}</p>
-        {system && other && (
-          <p className="help">
-            {t('onboarding.forwarding.systemOtherMode', {
-              system: guide.name,
-              mode: other === 'forward_all' ? 'all' : 'missed',
-            })}
-          </p>
-        )}
-        <Sources guide={guide} />
-      </Card>
-    )
-  }
+  if (way.kind !== 'steps')
+    return <OtherWays guide={guide} mode={mode} path={way} e164={e164} country={country} onMode={onMode} />
+  // A mode the guide has always has its instructions (forwardingInstructions); never reached.
+  if (!steps) return null
+  // Only part of the calls you miss has a code (no busy code): said plainly, under the codes there are.
+  const missing = way.missing.length > 0 && (
+    <p className="help" role="status">
+      {t('onboarding.forwarding.path.missing', {
+        carrier: guide.name,
+        part: way.missing.includes('busy') ? 'busy' : 'noAnswer',
+      })}
+    </p>
+  )
 
   const mobile = guide.kind === 'mobile'
+  const line = guideKindForLine(lineType)
+  // The phone the codes are dialled on: the looked-up line's, else the guide's kind.
+  const onCell = line ? line === 'mobile' : mobile
+  // A carrier of the other kind than the line (Verizon's cell codes for a landline): its codes may be refused.
+  const otherKind = line !== null && guide.kind !== 'phone_system' && guide.kind !== line
   const extras = (guide.pitfalls.length > 0 || guide.sources.length > 0) && (
     // Good to know: closed, with the sources inside (help on demand, rule 16).
     <FoldOut className="fg-more" summary={t('onboarding.forwarding.goodToKnow')}>
@@ -539,7 +569,8 @@ export function ForwardingSteps({
             ? t('onboarding.forwarding.settingsOffCheck', { steps: steps.off.join(' '), where: steps.check })
             : t('onboarding.forwarding.settingsOff', { steps: steps.off.join(' ') })}
         </p>
-        {guide.note && <p className="help">{guide.note}</p>}
+        {way.note && <p className="help">{way.note}</p>}
+        {missing}
         <div className="fg-folds">{extras}</div>
       </Card>
     )
@@ -570,11 +601,16 @@ export function ForwardingSteps({
     <Card
       className="fg-guide"
       title={
-        mobile
+        onCell
           ? t('onboarding.forwarding.titleMobile', { count: steps.on.length })
           : t('onboarding.forwarding.titleDesk', { count: steps.on.length })
       }
     >
+      {otherKind && (
+        <p className="help" role="status">
+          {t('onboarding.forwarding.otherKind', { carrier: guide.name, line })}
+        </p>
+      )}
       <SettingRows className="fg-codes">
         {steps.on.map(c => (
           <SettingRow
@@ -612,7 +648,8 @@ export function ForwardingSteps({
       <p className="help">
         {mobile && path === 'copy' ? t('onboarding.forwarding.typeHelp') : t('onboarding.forwarding.dialHelp')}
       </p>
-      {guide.note && <p className="help">{guide.note}</p>}
+      {way.note && <p className="help">{way.note}</p>}
+      {missing}
       <div className="fg-folds">
         {qr && (
           <FoldOut className="fg-scan" summary={t('onboarding.forwarding.scanToDial')}>
@@ -628,6 +665,93 @@ export function ForwardingSteps({
         )}
         {extras}
       </div>
+    </Card>
+  )
+}
+
+/**
+ * The guide has no way for the mode chosen (forwardingPath): what it is, then the real choices as rows (design rule
+ * of LIN-1015): the other mode with its codes, one click to switch; a request to send the carrier, with Copy; and, when
+ * nothing is known, the assistant's own number instead. "Check forwarding" follows outside, as for every guide.
+ */
+function OtherWays({
+  guide,
+  mode,
+  path,
+  e164,
+  country,
+  onMode,
+}: {
+  guide: ForwardingGuide
+  mode: ForwardingMode
+  path: Exclude<ForwardingPath, { kind: 'steps' }>
+  e164: string
+  country?: string
+  onMode?: (mode: ForwardingMode | 'new') => void
+}) {
+  const t = useT()
+  const assistant = useAssistantName()
+  const phone = usePhoneFormat()
+  const number = phone(e164)
+  const wants = mode === 'forward_all' ? 'all' : 'missed'
+  const other = path.kind === 'switch' ? forwardingInstructions(guide, path.mode, e164, country, i18n()) : null
+  const otherWord = path.kind === 'switch' && path.mode === 'forward_all' ? 'all' : 'missed'
+  const request = t('onboarding.forwarding.path.request', { mode: wants, number })
+  return (
+    <Card className="fg-guide fg-other">
+      <p className="fg-none">
+        {path.note ??
+          (path.kind === 'switch'
+            ? t('onboarding.forwarding.path.noCode', { carrier: guide.name, mode: wants })
+            : t('onboarding.forwarding.noSteps', { carrier: guide.name }))}
+      </p>
+      <SettingRows className="fg-ways">
+        {path.kind === 'switch' && (
+          <SettingRow
+            title={t('onboarding.forwarding.path.switchTitle', { mode: otherWord })}
+            description={
+              <>
+                {t('onboarding.forwarding.path.switchWhat', { mode: otherWord, assistant })}
+                {other?.how === 'dial' && other.on.length > 0 && (
+                  <>
+                    {' '}
+                    <T
+                      k="onboarding.forwarding.path.switchCodes"
+                      values={{ count: other.on.length, codes: codesText(other.on), code: c => <code>{c}</code> }}
+                    />
+                  </>
+                )}
+              </>
+            }
+            control={
+              onMode && (
+                <Button size="sm" variant="primary" onClick={() => onMode(path.mode)}>
+                  {t('onboarding.forwarding.path.switchAction', { mode: otherWord })}
+                </Button>
+              )
+            }
+          />
+        )}
+        {path.ask && (
+          <SettingRow
+            title={t('onboarding.forwarding.path.askTitle', { carrier: guide.name, mode: wants })}
+            description={<span className="fg-request">{request}</span>}
+            control={<CopyButton text={request} label={t('common.copy.copy')} />}
+          />
+        )}
+        {path.kind === 'ask' && onMode && (
+          <SettingRow
+            title={t('onboarding.forwarding.path.newTitle', { assistant })}
+            description={t('onboarding.forwarding.path.newWhat', { assistant, number })}
+            control={
+              <Button size="sm" onClick={() => onMode('new')}>
+                {t('onboarding.forwarding.path.newAction', { assistant })}
+              </Button>
+            }
+          />
+        )}
+      </SettingRows>
+      <Sources guide={guide} />
     </Card>
   )
 }

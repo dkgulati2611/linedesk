@@ -3,71 +3,66 @@
 import { createServer } from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import type { ShopifyCallContextData } from '@linedesk/actions'
 import {
   agentTokenProblem,
-  VOICE_FAILURE_ATTRIBUTE,
-  type Language,
-  type ProviderName,
-  type VoiceFailure,
-  type VoiceStage,
-  voiceProviderLabel,
-  voiceStageName,
   CALL_MAX_MINUTES,
   callFlagUrgent,
   callStartRecording,
   fillTemplate,
   goodbyeLineOf,
+  type Language,
   mainLanguageOf,
+  type ProviderName,
   type SpokenLines,
   spokenLines,
   swapDefault,
   templateNames,
+  VOICE_FAILURE_ATTRIBUTE,
+  type VoiceFailure,
+  type VoiceStage,
+  voiceProviderLabel,
+  voiceStageName,
 } from '@linedesk/actions'
 import type { CallerDetails } from '@linedesk/db/types'
-import type { ShopifyCallContextData } from '@linedesk/actions'
-import { cli, defineAgent, ServerOptions, voice, type JobContext } from '@livekit/agents'
+import { cli, defineAgent, type JobContext, ServerOptions, voice } from '@livekit/agents'
 import { type RemoteParticipant, type Room, TrackKind } from '@livekit/rtc-node'
 import { RoomServiceClient } from 'livekit-server-sdk'
-import { apiClientFromEnv, type ApiClient } from './api-client.ts'
-import { initErrorReporting } from './error-reporting.ts'
+import { type ApiClient, apiClientFromEnv, apiUrlFromEnv, apiUrlProblem } from './api-client.ts'
 import { assistantTools, type Transfer } from './assistant-tools.ts'
-import { type CollectContext, stepFacts } from './collect/collect-tools.ts'
-import { callerIdOf } from './callback-number.ts'
+import { lineAudio, playLine, unansweredLine } from './busy-line.ts'
 import {
   CallLog,
+  type FinishedCall,
   finalizeCall,
   finishCall,
-  type FinishedCall,
   hangUp,
   once,
   RECORDING_WAIT_MS,
   repeatFilter,
 } from './call-log.ts'
-import { onceEachStage, watchVoicePipeline } from './voice-failures.ts'
-import { retryEmptyReplies } from './empty-reply.ts'
-import { GREETING_WAIT_MS, lookUpCaller, PERSONAL_GREETING_WAIT_MS, within } from './caller-lookup.ts'
+import { callNotesKeeper } from './call-notes.ts'
 import {
+  type CallSession,
   callLimitOf,
   callOrigin,
   parseOutboundMetadata,
   parseTestMetadata,
   startCall,
-  type CallSession,
 } from './call-session.ts'
-import { dialOutbound } from './outbound-dial.ts'
-import { type OpeningGate, openingGate } from './outbound-opening.ts'
-import { notReachedReason } from './summary.ts'
-import { ensurePaces, PACE_WAIT_MS } from './voice-pace.ts'
-import { earlyOrigin, livekitParticipants } from './early-origin.ts'
+import { callerIdOf } from './callback-number.ts'
+import { followCallerLanguage } from './caller-language.ts'
+import { GREETING_WAIT_MS, lookUpCaller, PERSONAL_GREETING_WAIT_MS, within } from './caller-lookup.ts'
+import { type CollectContext, stepFacts } from './collect/collect-tools.ts'
 import {
   type AgentConfig,
   type CallConfig,
   configForAssistant,
   createConfigLoader,
-  parsePartnerSettings,
-  partnerCallConfig,
   isRealtime,
+  parsePartnerSettings,
   parseProviderSettings,
+  partnerCallConfig,
   pipelineOfAssistant,
   SETTINGS_TTL_MS,
   stagesOf,
@@ -75,77 +70,77 @@ import {
   withAssistantRealtimeModel,
   withAssistantRealtimeVoice,
   withLevelFallbacks,
-  withSttModel,
   withRealtimeModel,
+  withSttModel,
 } from './config.ts'
+import { ALL_PARTICIPANT_KINDS, waitForCounterpart } from './counterpart.ts'
+import { earlyOrigin, livekitParticipants } from './early-origin.ts'
+import { applyStoredLivekit, livekitSignature, livekitWatcher, type StoredLivekit } from './livekit-settings.ts'
+import { retryEmptyReplies } from './empty-reply.ts'
 import { livekitHttpUrl, requireLivekitEnv, slowLoopMonitor, turnOffLocalInference, workerAgentName } from './env.ts'
-import { describeLoadPolicy, describeProcessWait, loadPolicy, reportedLoad } from './worker-load.ts'
+import { initErrorReporting } from './error-reporting.ts'
+import { audioStream, createGreetingCache, greetingKey, synthesize, withoutLeadingSilence } from './greeting-cache.ts'
+import { keepGreetingsStored, openingOf as openingOfAssistant, storedGreetingText } from './greeting-prewarm.ts'
+import {
+  announcesHangUp,
+  asksAnythingElse,
+  asksCaller,
+  closingFlow,
+  END_CALL_ASKED,
+  END_CALL_ENDS,
+  endRoom,
+  greetingPlayed,
+  hangUpAtCallLimit,
+  hangUpWithGoodbye,
+  lastLineOfCall,
+  OUTBOUND_WAIT_FOR_GOODBYE,
+  playedOut,
+  type Reply,
+  ROOM_DELETE_TIMEOUT_MS,
+  remindOnSilence,
+  saysFarewell,
+  saysGoodbye,
+  silencePolicyOf,
+  skipEndCallReplies,
+  withoutEndCall,
+  wordsOf,
+  writesEndCall,
+} from './hang-up.ts'
+import { guideLogLine, liveGuide, watchLiveGuide } from './live-guide.ts'
 import { checkReadiness, declineCall, describeReadiness, type Readiness } from './not-ready.ts'
+import { type OnCallResponderMetadata, parseOnCallResponderMetadata, runOnCallResponder } from './oncall-responder.ts'
+import { dialOutbound } from './outbound-dial.ts'
+import { type OpeningGate, openingGate } from './outbound-opening.ts'
+import { PHONE_LINE_WAIT_MS, phoneLineOpen } from './phone-line.ts'
 import {
   type CallLanguages,
   callLanguagesOf,
   callVoicesOf,
   createPipeline,
-  withCallLanguages,
   createRealtimePipeline,
   createTts,
   greetingVoice,
   type LineVoice,
   lineVoiceOf,
+  REALTIME_TURNS,
+  type RealtimeEvents,
   realtimeLine,
+  realtimeRepliesEvent,
   spokeWithBackup,
+  summaryLlm,
+  talkingSpeedOf,
+  transferSpeechOf,
   ttsFor,
   ttsModelOf,
-  realtimeRepliesEvent,
-  type RealtimeEvents,
-  summaryLlm,
-  transferSpeechOf,
-  talkingSpeedOf,
   warmUpLlm,
-  REALTIME_TURNS,
+  withCallLanguages,
 } from './pipeline.ts'
-import { PHONE_LINE_WAIT_MS, phoneLineOpen } from './phone-line.ts'
-import { audioStream, createGreetingCache, greetingKey, synthesize, withoutLeadingSilence } from './greeting-cache.ts'
-import { keepGreetingsStored, openingOf as openingOfAssistant, storedGreetingText } from './greeting-prewarm.ts'
-import { cascadedReplyTimer, logTurnMetrics } from './turn-metrics.ts'
+import { buildInstructions, buildOutboundInstructions, collectLanguageRule, spokenLanguageRule } from './prompt.ts'
+import { firstConnection, REALTIME_CONNECT_TIMEOUT_MS } from './realtime-connect.ts'
+import { realtimeHistoryCompactor } from './realtime-history.ts'
+import { realtimeLineSpeaker, type SayFixedLine } from './realtime-lines.ts'
 import { describeRealtimeReply, realtimeTurnTimer } from './realtime-timing.ts'
 import { describeRealtimeUsage, type RealtimeUsageMetrics, realtimeUsageCounter } from './realtime-usage.ts'
-import { realtimeHistoryCompactor } from './realtime-history.ts'
-import { firstConnection, REALTIME_CONNECT_TIMEOUT_MS } from './realtime-connect.ts'
-import { callNotesKeeper } from './call-notes.ts'
-import { followCallerLanguage } from './caller-language.ts'
-import { skipQuietToolReplies } from './tool-replies.ts'
-import { CallAgent, toolFiller } from './tool-filler.ts'
-import {
-  asksAnythingElse,
-  asksCaller,
-  closingFlow,
-  END_CALL_ASKED,
-  OUTBOUND_WAIT_FOR_GOODBYE,
-  saysFarewell,
-  saysGoodbye,
-  END_CALL_ENDS,
-  endRoom,
-  ROOM_DELETE_TIMEOUT_MS,
-  greetingPlayed,
-  hangUpAtCallLimit,
-  hangUpWithGoodbye,
-  lastLineOfCall,
-  playedOut,
-  type Reply,
-  remindOnSilence,
-  skipEndCallReplies,
-  silencePolicyOf,
-  announcesHangUp,
-  withoutEndCall,
-  wordsOf,
-  writesEndCall,
-} from './hang-up.ts'
-import { lineAudio, playLine, unansweredLine } from './busy-line.ts'
-import { realtimeLineSpeaker, type SayFixedLine } from './realtime-lines.ts'
-import { promisesUrgent, urgentFlagger } from './urgent-promise.ts'
-import { buildInstructions, buildOutboundInstructions, collectLanguageRule, spokenLanguageRule } from './prompt.ts'
-import { shopifyContext, shopifyInstructions } from './shopify-tools.ts'
 import {
   describeRecording,
   livekitRecorder,
@@ -155,26 +150,67 @@ import {
   stopRecording,
   stopRecordingOrThrow,
 } from './recording.ts'
-import { ALL_PARTICIPANT_KINDS, waitForCounterpart } from './counterpart.ts'
-import { runTestCaller } from './test-caller/caller.ts'
-import { type Dialable, transferContactsFor } from './transfer.ts'
-import { watchTakeOver } from './take-over.ts'
-import { guideLogLine, liveGuide, watchLiveGuide } from './live-guide.ts'
-import { dialerLookup, onCallDialerFor } from './transfer-tool.ts'
-import { parseTestCallerMetadata, type TestCallerMetadata } from './test-caller/scenarios.ts'
-import { type OnCallResponderMetadata, parseOnCallResponderMetadata, runOnCallResponder } from './oncall-responder.ts'
 import { GREETING_STEP, type SetupTimer, setupTimer, watchAgentAudio } from './setup-timing.ts'
+import { shopifyContext, shopifyInstructions } from './shopify-tools.ts'
+import { notReachedReason } from './summary.ts'
+import { watchTakeOver } from './take-over.ts'
+import { runTestCaller } from './test-caller/caller.ts'
+import { parseTestCallerMetadata, type TestCallerMetadata } from './test-caller/scenarios.ts'
+import { CallAgent, toolFiller } from './tool-filler.ts'
+import { skipQuietToolReplies } from './tool-replies.ts'
+import { type Dialable, transferContactsFor } from './transfer.ts'
+import { dialerLookup, onCallDialerFor } from './transfer-tool.ts'
+import { cascadedReplyTimer, logTurnMetrics } from './turn-metrics.ts'
+import { promisesUrgent, urgentFlagger } from './urgent-promise.ts'
+import { onceEachStage, watchVoicePipeline } from './voice-failures.ts'
+import { ensurePaces, PACE_WAIT_MS } from './voice-pace.ts'
+import { describeLoadPolicy, describeProcessWait, loadPolicy, reportedLoad } from './worker-load.ts'
 
 // Sentry, when SENTRY_DSN is set (error-reporting.ts), in the worker and in every job process it starts for a call.
 initErrorReporting()
 
 let configLoader: (() => Promise<CallConfig>) | undefined
+/** In the worker's main process only (main): restarts it when the stored LiveKit settings change. */
+let watchLivekit: ((stored: StoredLivekit) => void) | undefined
 /** The effective provider config: Linedesk's provider settings first, the environment as fallback, cached briefly per process. */
 function loadAgentConfig(): Promise<CallConfig> {
   configLoader ??= createConfigLoader({
-    fetchSettings: async () => parseProviderSettings(await apiClientFromEnv().providerSettings()),
+    fetchSettings: async () => {
+      const settings = parseProviderSettings(await apiClientFromEnv().providerSettings())
+      watchLivekit?.(settings.call_audio)
+      return settings
+    },
   })
   return configLoader()
+}
+
+/**
+ * The LiveKit values stored in Server admin, put into the environment before the worker connects (livekit-settings.ts).
+ * Without an answer from the API (three tries), the agent's own variables; then the first answer that has stored
+ * values restarts it.
+ */
+async function useStoredLivekit() {
+  let stored: StoredLivekit = null
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      stored = parseProviderSettings(await apiClientFromEnv().providerSettings()).call_audio
+      break
+    } catch (e) {
+      if (attempt === 3)
+        console.warn(
+          `LiveKit settings from the API not read (${e instanceof Error ? e.message : String(e)}): using LIVEKIT_* of this server until they are`,
+        )
+      else await sleep(2000)
+    }
+  }
+  const set = applyStoredLivekit(stored)
+  if (set.length) console.log(`LiveKit as stored in Server admin › Providers › Call audio: ${set.join(', ')}`)
+  watchLivekit = livekitWatcher(livekitSignature(stored), () => {
+    console.log(
+      'LiveKit settings changed in Server admin: the agent takes no new calls, finishes the ones it has, and restarts with them',
+    )
+    process.kill(process.pid, 'SIGTERM')
+  })
 }
 
 /** Flags the call once, from the tool or from the guard below. */
@@ -371,7 +407,10 @@ function fixedLineSpeaker(
   voiceOfLines: LineVoice,
   realtime: RealtimeLines | null,
 ): SayFixedLine {
-  if (!realtime) return (text, options) => session.say(text, options).waitForPlayout()
+  if (!realtime)
+    return async (text, { wanted = () => true, ...options } = {}) => {
+      if (wanted()) await session.say(text, options).waitForPlayout()
+    }
   const askModel = (text: string) => session.generateReply({ instructions: realtimeLine(text) }).waitForPlayout()
   if (realtime.languages.others.length) return askModel
   return realtimeLineSpeaker({
@@ -793,7 +832,9 @@ async function converse(
         address: call.assistant?.business_profile?.address,
       }),
   }
-  const filler = toolFiller(session, line => speak(line), { stillLine: () => lines().stillChecking })
+  const filler = toolFiller(session, (line, wanted) => speak(line, { wanted }), {
+    stillLine: () => lines().stillChecking,
+  })
   // The person's greeting on an outbound call gets no reply of its own: the first sentence answers it (openingGate).
   const agent = new CallAgent(
     { instructions, tools: assistantTools(api, call, log, endCall, flagUrgent, transfer, collect, filler) },
@@ -1366,12 +1407,19 @@ function idle(reason: string) {
 }
 
 async function main() {
+  // Never the agent token in plain http over the internet: refuse to start, also in production (no idle wait).
+  const urlProblem = apiUrlProblem(apiUrlFromEnv())
+  if (urlProblem) {
+    console.error(urlProblem)
+    process.exit(1)
+  }
   try {
     // The worker cannot run without LiveKit and the API; it can run without speech and LLM keys.
     const tokenProblem = agentTokenProblem(process.env.AGENT_API_TOKEN, {
       production: process.env.NODE_ENV === 'production',
     })
     if (tokenProblem) throw new Error(tokenProblem)
+    await useStoredLivekit()
     requireLivekitEnv()
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e)

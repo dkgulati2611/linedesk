@@ -53,6 +53,22 @@ describe('inbox views', () => {
     expect(tabOf(call({ outcome: 'callback', reminder_at: '2026-11-10 11:00:00+00' }), now)).toBe('you') // reminder passed
     expect(tabOf(call({ outcome: 'callback', inbox_state: 'done' }), now)).toBe('done')
   })
+  it('never puts a test call from the app in Needs you, and gives it no task (us-44)', () => {
+    const test = call({ source: 'test', from_number: 'browser', outcome: 'callback', urgency: 'urgent' })
+    expect(tabOf(test, now)).toBe('ai')
+    expect(tabOf({ ...test, status: 'live' }, now)).toBe('ai')
+    expect(tabOf({ ...test, outcome: 'message', action_items: [{ text: 'Call Tom back' }] }, now)).toBe('ai')
+    // It stays visible (All, Handled), and Done and Reminders still apply.
+    expect(listFor([test], 'all', now).map(c => c.id)).toEqual(['c'])
+    expect(countsFor([test], now)).toMatchObject({ all: 1, you: 0, ai: 1, unassigned: 0 })
+    expect(tabOf({ ...test, inbox_state: 'done' }, now)).toBe('done')
+    // No "Urgent callback", no next step: what happened, quietly.
+    expect(statusLabel(test, 'all', 'Maya', now)).toEqual({ text: 'Resolved by Maya', tone: 'quiet' })
+    expect(
+      statusLabel({ ...test, urgency: 'normal', action_items: [{ text: 'Call Tom back' }] }, 'all', 'Maya', now),
+    ).toEqual({ text: 'Resolved by Maya', tone: 'quiet' })
+    expect(statusLabel({ ...test, outcome: 'hangup' }, 'all', 'Maya', now).tone).toBe('quiet')
+  })
   it('lists newest first with live calls on top and hides deleted calls', () => {
     const calls = [
       call({ id: 'old', outcome: 'callback', started_at: '2026-11-10 08:00:00+00' }),
@@ -62,6 +78,8 @@ describe('inbox views', () => {
     ]
     expect(listFor(calls, 'you', now).map(c => c.id)).toEqual(['live', 'new', 'old'])
     expect(countsFor(calls, now).you).toBe(3)
+    expect(listFor(calls, 'all', now).map(c => c.id)).toEqual(['live', 'new', 'old'])
+    expect(countsFor(calls, now).all).toBe(3)
   })
 })
 
@@ -279,11 +297,11 @@ describe('opening a call', () => {
 })
 
 describe('visibleSplits', () => {
-  const none = { you: 0, ai: 0, spam: 0, reminders: 0, done: 0, mine: 0, member: 0, unassigned: 0 }
+  const none = { all: 0, you: 0, ai: 0, spam: 0, reminders: 0, done: 0, mine: 0, member: 0, unassigned: 0 }
   it('shows Spam only while there is a spam call or the view is open', () => {
-    expect(visibleSplits(none, 'you')).toEqual(['you', 'ai'])
-    expect(visibleSplits({ ...none, spam: 1 }, 'you')).toEqual(['you', 'ai', 'spam'])
-    expect(visibleSplits(none, 'spam')).toEqual(['you', 'ai', 'spam'])
+    expect(visibleSplits(none, 'all')).toEqual(['all', 'you', 'ai'])
+    expect(visibleSplits({ ...none, spam: 1 }, 'all')).toEqual(['all', 'you', 'ai', 'spam'])
+    expect(visibleSplits(none, 'spam')).toEqual(['all', 'you', 'ai', 'spam'])
   })
 })
 

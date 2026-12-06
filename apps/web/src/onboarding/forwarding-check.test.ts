@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest'
-import { checkResultText, forwardingUnverified, lineText, lookupGuide, ownerPick } from './forwarding-check.ts'
+import {
+  carrierWords,
+  checkResultText,
+  forwardingUnverified,
+  lineText,
+  lookupGuide,
+  ownerPick,
+} from './forwarding-check.ts'
 
 describe('forwarding check results', () => {
   test('works says how long it rang, and has nothing more to do', () => {
@@ -65,10 +72,28 @@ describe('forwarding check results', () => {
     )
   })
 
+  test('a looked-up name in capitals reads as a name; others stay', () => {
+    expect(carrierWords('QWEST CORPORATION')).toBe('Qwest Corporation')
+    expect(carrierWords('AT&T MOBILITY')).toBe('AT&T Mobility')
+    expect(carrierWords('T-MOBILE USA, INC.')).toBe('T-Mobile USA, INC.')
+    expect(carrierWords('Verizon Wireless')).toBe('Verizon Wireless')
+  })
+
   test('the line reads carrier and type', () => {
     expect(lineText({ lineType: 'mobile', carrier: 'Verizon Wireless', carrierId: 'verizon', simulated: false })).toBe(
-      'Verizon Wireless · mobile',
+      'Verizon · mobile',
     )
+    // The guide's name, not the lookup's (staging run 2026-12-05: "QWEST CORPORATION · landline" over CenturyLink).
+    expect(
+      lineText({ lineType: 'landline', carrier: 'QWEST CORPORATION', carrierId: 'centurylink', simulated: false }),
+    ).toBe('CenturyLink (Lumen) · landline')
+    // No guide (or only the catch-all one): the looked-up name, readable.
+    expect(lineText({ lineType: 'landline', carrier: 'ZIPLY FIBER LLC', carrierId: null, simulated: false })).toBe(
+      'Ziply Fiber LLC · landline',
+    )
+    expect(
+      lineText({ lineType: 'landline', carrier: 'Ziply Fiber', carrierId: 'other-landline', simulated: false }),
+    ).toBe('Ziply Fiber · landline')
     expect(lineText({ lineType: 'voip', carrier: null, carrierId: null, simulated: false })).toBe('phone system or app')
     expect(lineText({ lineType: 'unknown', carrier: null, carrierId: null, simulated: false })).toBeNull()
   })
@@ -92,30 +117,12 @@ describe('the carrier lookup and the guide the owner picked', () => {
     expect(lookupGuide(null, null)).toBeNull()
   })
 
-  test('a forwarding number is unverified until a check works or a real caller comes through', () => {
-    const n = {
-      e164: '+15550000001',
-      mode: 'forward_conditional' as const,
-      verified_at: null,
-      created_at: '2026-11-12T10:00:00Z',
-    }
-    const call = {
-      source: 'phone' as const,
-      direction: 'in' as const,
-      from_own_number: false,
-      outcome: 'message' as const,
-      to_number: n.e164,
-      started_at: '2026-11-13T09:00:00Z',
-    }
-    expect(forwardingUnverified(n, [])).toBe(true)
-    expect(forwardingUnverified({ ...n, verified_at: '2026-11-13T10:00:00Z' }, [])).toBe(false)
-    expect(forwardingUnverified(n, [call])).toBe(false)
-    expect(forwardingUnverified(n, [{ ...call, source: 'test' }])).toBe(true)
-    expect(forwardingUnverified(n, [{ ...call, from_own_number: true }])).toBe(true)
-    // The server's rule: incoming, not spam, after the number was set up.
-    expect(forwardingUnverified(n, [{ ...call, direction: 'out' }])).toBe(true)
-    expect(forwardingUnverified(n, [{ ...call, outcome: 'spam' }])).toBe(true)
-    expect(forwardingUnverified(n, [{ ...call, started_at: '2026-11-11T09:00:00Z' }])).toBe(true)
-    expect(forwardingUnverified({ ...n, mode: 'new' }, [])).toBe(false)
+  test('a forwarding number is unverified until a real check works; a call to it proves nothing (us-57)', () => {
+    const n = { mode: 'forward_conditional' as const, verified_at: null }
+    expect(forwardingUnverified(n)).toBe(true)
+    expect(forwardingUnverified({ ...n, mode: 'forward_all' })).toBe(true)
+    expect(forwardingUnverified({ ...n, verified_at: '2026-11-13T10:00:00Z' })).toBe(false)
+    // A number callers dial directly has no forwarding to verify.
+    expect(forwardingUnverified({ ...n, mode: 'new' })).toBe(false)
   })
 })

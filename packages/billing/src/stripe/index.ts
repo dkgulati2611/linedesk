@@ -341,6 +341,32 @@ export function createStripeBillingProvider(keys: StripeKeys, doFetch: typeof fe
       const { name, email } = customer as Stripe.Customer
       return { name: name || null, email: email || null }
     },
+    async customerBusiness(customerId) {
+      let customer: Stripe.Customer | Stripe.DeletedCustomer
+      try {
+        customer = await stripe.customers.retrieve(customerId, { expand: ['tax_ids'] })
+      } catch (error) {
+        if (missing(error)) return null
+        throw setupError(error) ?? error
+      }
+      if ('deleted' in customer && customer.deleted) return null
+      const { address, tax_ids } = customer as Stripe.Customer
+      const full = address?.line1 && address.city && address.postal_code && address.country
+      return {
+        name: checkoutBusinessName(customer as Stripe.Customer),
+        address: full
+          ? {
+              street: address.line1!,
+              ...(address.line2 ? { extended: address.line2 } : {}),
+              city: address.city!,
+              postal_code: address.postal_code!,
+              ...(address.state ? { region: address.state } : {}),
+              country: address.country!.toUpperCase(),
+            }
+          : null,
+        taxId: tax_ids?.data[0]?.value ?? null,
+      }
+    },
     async deleteCustomer(customerId) {
       try {
         await stripe.customers.del(customerId)
@@ -1360,4 +1386,17 @@ async function chargeRecharge(stripe: Stripe, input: RechargeInvoiceInput): Prom
     return { status: 'failed', invoiceId: id, failureCode: e.decline_code || e.code }
   }
   return { status: invoice.status === 'paid' ? 'paid' : 'open', invoiceId: id }
+}
+
+/**
+ * The business's name from a Checkout customer, or null. `name` alone is the name on the card (a person: "Carlos Mejia"),
+ * so it counts only when Checkout took it as the business's: with a tax ID (Checkout then saves the business name there),
+ * or Stripe's own `business_name`. The number request form falls back to the business's name from onboarding.
+ */
+export function checkoutBusinessName(
+  customer: Pick<Stripe.Customer, 'name' | 'business_name'> & { tax_ids?: { data: unknown[] } | null },
+): string | null {
+  const business = customer.business_name?.trim()
+  if (business) return business
+  return customer.tax_ids?.data.length && customer.name?.trim() ? customer.name.trim() : null
 }

@@ -64,7 +64,7 @@ export function countryOfNumber(e164: string | null | undefined): string | null 
 }
 
 /** Country names said with "the" in a sentence ("for the United States"). */
-const WITH_THE = new Set('US GB NL PH AE DO BS GM CF KM MV MH SB VA CD CG'.split(' '))
+export const WITH_THE: ReadonlySet<string> = new Set('US GB NL PH AE DO BS GM CF KM MV MH SB VA CD CG'.split(' '))
 
 /** "DE" → "Germany", "Deutschland" in German words. */
 export const phoneCountryName = (country: string, words: Words = english): string =>
@@ -150,6 +150,33 @@ export const phoneFromValue = (value: string | null | undefined, country: string
 export function phonePlaceholder(country: string): string {
   if (!isPhoneCountry(country)) return ''
   return getExampleNumber(country, examples)?.formatNational() ?? ''
+}
+
+/** The fictional North American lines (555-0100 to 555-0199) an example uses, in order. */
+const FICTIONAL_LINES = ['5550123', '5550142', '5550188']
+
+/**
+ * An example number for a business in `country`, in its national format, never one of `avoid` (the business's own
+ * numbers, any format): in North America one of `areaCode` (the business's own, from its address) on a fictional line
+ * ("(503) 555-0123" for Portland); elsewhere, or without an area code, the country's example (phonePlaceholder). ''
+ * when there is none.
+ */
+export function exampleNumberNear(
+  country: string,
+  areaCode: string | null | undefined,
+  avoid: readonly (string | null | undefined)[] = [],
+): string {
+  if (!isPhoneCountry(country)) return ''
+  const digitsOf = (n: string | null | undefined) => (n ?? '').replace(/\D/g, '')
+  const taken = new Set(avoid.map(digitsOf).filter(Boolean))
+  // Written with or without the country code.
+  const free = (national: string) => !taken.has(national) && !taken.has(callingCodeOf(country) + national)
+  if (callingCodeOf(country) === '1' && areaCode && /^[2-9]\d{2}$/.test(areaCode)) {
+    const line = FICTIONAL_LINES.find(l => free(`${areaCode}${l}`))
+    if (line) return new AsYouType(country).input(`${areaCode}${line}`)
+  }
+  const example = getExampleNumber(country, examples)
+  return example && free(example.nationalNumber) ? example.formatNational() : ''
 }
 
 /**
@@ -250,6 +277,21 @@ export function formatPhoneNumber(e164: string): string {
 }
 
 /**
+ * A number in E.164 as people in `country` write it: a number of that country in its national format ("(503) 555-0177",
+ * "06221 4567890"), one from elsewhere internationally (formatPhoneNumber: "+1 971 555 0142" seen from Honduras). No
+ * country: internationally.
+ */
+export function formatPhoneIn(e164: string, country: string | null | undefined): string {
+  if (!country || !/^\+\d{7,15}$/.test(e164)) return formatPhoneNumber(e164)
+  const parsed = parsePhoneNumberFromString(e164)
+  if (!parsed) return formatPhoneNumber(e164)
+  const home =
+    parsed.country === country.toUpperCase() ||
+    (!parsed.country && isPhoneCountry(country) && callingCodeOf(country) === parsed.countryCallingCode)
+  return home ? parsed.formatNational() : formatPhoneNumber(e164)
+}
+
+/**
  * A number in E.164 in the groups people say it in, as written in `country`: a number of that country in its national
  * format ("0151 2345 6789" → ["0151", "2345", "6789"], "010-1234-5678" → ["010", "1234", "5678"]), one from elsewhere
  * with its country code first (["+44", "20", "7946", "0958"]). Long groups are split (spokenGroups).
@@ -257,7 +299,9 @@ export function formatPhoneNumber(e164: string): string {
 export function phoneGroups(e164: string, country: string): string[] {
   const parsed = parsePhoneNumberFromString(e164)
   if (!parsed) return [e164]
-  const home = parsed.country === country.toUpperCase() || (!parsed.country && isPhoneCountry(country) && callingCodeOf(country) === parsed.countryCallingCode)
+  const home =
+    parsed.country === country.toUpperCase() ||
+    (!parsed.country && isPhoneCountry(country) && callingCodeOf(country) === parsed.countryCallingCode)
   const written = home ? parsed.formatNational() : parsed.formatInternational()
   return written
     .split(/[\s\-().]+/)

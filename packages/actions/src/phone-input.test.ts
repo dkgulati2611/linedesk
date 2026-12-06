@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  formatPhoneIn,
   formatPhoneNumber,
   completePhone,
   countryOfNumber,
@@ -7,6 +8,7 @@ import {
   phoneFromValue,
   phoneNumberProblem,
   phonePlaceholder,
+  exampleNumberNear,
   typePhone,
 } from './phone-input.ts'
 
@@ -57,6 +59,18 @@ test('a stored value shows in its own country; a number saved as typed is read i
   expect(phoneFromValue('', 'GB')).toEqual({ country: 'GB', display: '', e164: '' })
 })
 
+describe('formatPhoneIn', () => {
+  test("a number of the business's country in its national format, one from elsewhere with its country code", () => {
+    expect(formatPhoneIn('+15035550177', 'US')).toBe('(503) 555-0177')
+    expect(formatPhoneIn('+14165550177', 'CA')).toBe('(416) 555-0177')
+    expect(formatPhoneIn('+4962214567890', 'DE')).toBe('06221 4567890')
+    expect(formatPhoneIn('+19715550142', 'HN')).toBe('+1 971 555 0142')
+    expect(formatPhoneIn('+50422620349', 'HN')).toBe('2262-0349')
+    expect(formatPhoneIn('+15035550177', null)).toBe('+1 503 555 0177')
+    expect(formatPhoneIn('anonymous', 'US')).toBe('anonymous')
+  })
+})
+
 describe('formatPhoneNumber', () => {
   test('any country as written internationally; a 555 test number too; not a number stays as it is', () => {
     expect(formatPhoneNumber('+15035550142')).toBe('+1 503 555 0142')
@@ -102,6 +116,20 @@ test('the country of a number; a North American one libphonenumber cannot place 
 test('the placeholder is an example number of the country', () => {
   expect(phonePlaceholder('US')).toMatch(/^\(\d{3}\) \d{3}-\d{4}$/)
   expect(phonePlaceholder('XX')).toBe('')
+})
+
+test("an example number in the business's area code on a fictional line, never the business's own (LIN-1020)", () => {
+  expect(exampleNumberNear('US', '503')).toBe('(503) 555-0123')
+  expect(exampleNumberNear('CA', '416')).toBe('(416) 555-0123')
+  // The business's own number is never the example, in any format.
+  expect(exampleNumberNear('US', '503', ['+15035550123'])).toBe('(503) 555-0142')
+  expect(exampleNumberNear('US', '503', ['(503) 555-0123', '503-555-0142'])).toBe('(503) 555-0188')
+  // Without an area code, or outside North America: the country's own example.
+  expect(exampleNumberNear('US', '')).toBe(phonePlaceholder('US'))
+  expect(exampleNumberNear('HN', '')).toBe(phonePlaceholder('HN'))
+  expect(exampleNumberNear('DE', '503')).toBe(phonePlaceholder('DE'))
+  expect(exampleNumberNear('HN', '', [`+504${phonePlaceholder('HN').replace(/\D/g, '')}`])).toBe('')
+  expect(exampleNumberNear('XX', '503')).toBe('')
 })
 
 test("the area code of a valid North American number only; another country's number has none", () => {

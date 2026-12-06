@@ -10,12 +10,17 @@
 <h3 align="center">The open-source AI receptionist. Run it on your own server.</h3>
 
 <p align="center">
+  For any small or medium-sized business, and the easiest way for developers, IT agencies, MSPs and automation agencies<br>
+  to give their clients the best and most affordable AI receptionist, self-hosted or in the cloud.
+</p>
+
+<p align="center">
   Answers every call, books the appointment and hands over to a person when needed.<br>
   Every call lands in a fast, keyboard-first inbox. You own the code and the data.
 </p>
 
 <p align="center">
-  <a href="https://linedesk.ai"><b>Talk to Maya in your browser</b></a> (free, no sign-up) · <a href="#self-hosting"><b>Self-host it</b></a> (free, MIT) · <a href="https://linedesk.ai/pricing">Linedesk Cloud</a> (from $9 a month plus minutes)
+  <a href="https://linedesk.ai"><b>Try it: talk to Maya now</b></a> · <a href="#self-hosting"><b>Self-host</b></a> (free, MIT) · <a href="https://linedesk.ai/pricing">Linedesk Cloud</a> (from $9/mo)
 </p>
 
 <p align="center">
@@ -56,7 +61,9 @@ Then open the address, enter the setup code and connect your providers in the ap
 
 **Rather not run a server?** [Linedesk Cloud](https://linedesk.ai/pricing) is the same code, hosted by us, with a phone number included.
 
-Linedesk picks up the phone for a business: a natural-sounding assistant that knows the business, books appointments into its calendar, takes messages and puts urgent callers through to the right person. Afterwards every call is in one inbox with a summary, next steps, the transcript and the recording. Run it on your own server with your own provider accounts, or use Linedesk Cloud.
+Linedesk picks up the phone for any small or medium-sized business (plumbers, salons, clinics, law firms and many more): a natural-sounding assistant that knows the business, books appointments into its calendar, takes messages and puts urgent callers through to the right person. Afterwards every call is in one inbox with a summary, next steps, the transcript and the recording. Run it on your own server with your own provider accounts, or use Linedesk Cloud.
+
+Developers, IT agencies, MSPs and automation agencies set it up for their clients: on their own servers, on Linedesk Cloud, or under their own brand with [White-label Cloud](https://linedesk.ai/partners).
 
 ## What we focus on
 
@@ -106,19 +113,19 @@ Linedesk does two things, and tries to do them very well:
 
 Linedesk is not tied to one vendor. You use your own accounts and pay their list prices; every provider is connected in the app (Server admin › Providers), with a connection test:
 
-| | Supported |
-| --- | --- |
-| Phone carrier | Telnyx or Twilio; a business can also connect its own carrier account |
-| Speech to text | AssemblyAI, Deepgram, ElevenLabs Scribe, OpenAI |
-| Language model | OpenAI, OpenRouter (any model), Anthropic, Google Gemini, Groq, Mistral |
-| Voice | ElevenLabs, Cartesia |
-| Speech to speech (optional) | OpenAI Realtime, instead of the three stages above |
-| Transcript after the call (optional) | OpenAI, Deepgram, AssemblyAI, ElevenLabs Scribe |
-| Calendar | Google Calendar, Microsoft 365, iCloud and other CalDAV calendars, Calendly, Cal.com |
-| Email | Any SMTP service, Amazon SES, Resend, Postmark, SendGrid, Brevo, Mailgun, Gmail |
-| Sign-in | Email code, password, passkeys, Google, Microsoft, GitHub or your own OpenID Connect |
-| Call recordings | Local disk or any S3-compatible bucket (AWS S3, Cloudflare R2, Hetzner, Backblaze B2, MinIO) |
-| Billing your own customers (optional) | Stripe, with your own account and prices |
+|                                       | Supported                                                                                    |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Phone carrier                         | Telnyx or Twilio; a business can also connect its own carrier account                        |
+| Speech to text                        | AssemblyAI, Deepgram, ElevenLabs Scribe, OpenAI                                              |
+| Language model                        | OpenAI, OpenRouter (any model), Anthropic, Google Gemini, Groq, Mistral                      |
+| Voice                                 | ElevenLabs, Cartesia                                                                         |
+| Speech to speech (optional)           | OpenAI Realtime, instead of the three stages above                                           |
+| Transcript after the call (optional)  | OpenAI, Deepgram, AssemblyAI, ElevenLabs Scribe                                              |
+| Calendar                              | Google Calendar, Microsoft 365, iCloud and other CalDAV calendars, Calendly, Cal.com         |
+| Email                                 | Any SMTP service, Amazon SES, Resend, Postmark, SendGrid, Brevo, Mailgun, Gmail              |
+| Sign-in                               | Email code, password, passkeys, Google, Microsoft, GitHub or your own OpenID Connect         |
+| Call recordings                       | Local disk or any S3-compatible bucket (AWS S3, Cloudflare R2, Hetzner, Backblaze B2, MinIO) |
+| Billing your own customers (optional) | Stripe, with your own account and prices                                                     |
 
 ## Connect your AI tool (MCP)
 
@@ -181,15 +188,15 @@ Your own test data in every local stack and worktree: `pnpm db:seed -- --user <y
 
 ## What's here
 
-| Path | What it is |
-| --- | --- |
-| [`apps/api`](apps/api) | API server (Hono): sign-in, the action registry (the one write path), read sync, MCP |
-| [`apps/web`](apps/web) | The inbox: a local-first, keyboard-first web app (installable) |
-| [`apps/agent`](apps/agent) | The voice assistant (LiveKit Agents) and a call simulator |
-| [`packages/`](packages) | Database schema, actions, sync, telephony, calendar, billing and CRM adapters, translations |
-| [`integrations/`](integrations) | The HubSpot, Slack and Zapier apps, and the Jobber app (coming soon) |
+| Path                                              | What it is                                                                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [`apps/api`](apps/api)                            | API server (Hono): sign-in, the action registry (the one write path), read sync, MCP                                      |
+| [`apps/web`](apps/web)                            | The inbox: a local-first, keyboard-first web app (installable)                                                            |
+| [`apps/agent`](apps/agent)                        | The voice assistant (LiveKit Agents) and a call simulator                                                                 |
+| [`packages/`](packages)                           | Database schema, actions, sync, telephony, calendar, billing and CRM adapters, translations                               |
+| [`integrations/`](integrations)                   | The HubSpot, Slack and Zapier apps, and the Jobber app (coming soon)                                                      |
 | [`prototypes/inbox-html/`](prototypes/inbox-html) | The reference design as a single-file clickable prototype. Run: `cd prototypes/inbox-html && python3 -m http.server 4173` |
-| [`docs/`](docs/README.md) | Architecture, API, self-hosting, design principles and more |
+| [`docs/`](docs/README.md)                         | Architecture, API, self-hosting, design principles and more                                                               |
 
 Demo data is fictional (Brightwater Plumbing & Heating, Portland; assistant "Maya").
 

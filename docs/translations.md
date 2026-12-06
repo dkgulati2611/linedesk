@@ -27,7 +27,7 @@ improved by people.
 2. Before every release, the release translation pass below translates what is new or changed. Its commit goes to
    the trunk like any other change.
 3. The maintainers' release pull request runs `pnpm i18n:check --complete` in its own job,
-   `release-translations` (in the maintainers' copy): every key in every language present and made from the
+   `release-translations` (`release-checks.yml`): every key in every language present and made from the
    current English, and `hardcoded-baseline.json` empty (no web app file with hardcoded English left). It turns red
    otherwise and lists each missing or stale key, and each file still in the baseline, in the log and the run's
    summary. Releases never ship untranslated or hardcoded text; a red release pull request is not merged. The one
@@ -237,7 +237,7 @@ English body).
 
 | Surface | Language |
 | --- | --- |
-| Web app | The member's choice in Account settings › Preferences, else "Automatic": the browser's languages matched to the ones Linedesk has, else English. Before sign-in: the language last used in this browser |
+| Web app | The member's choice in Account settings › Preferences (also in the top bar of every setup page, the same choice), else "Automatic": the browser's languages matched to the ones Linedesk has, else English. Before sign-in: the language last used in this browser |
 | Emails about your own account (sign-in code, email change, passkeys, password) | Your choice, else what Automatic last resolved to, else the request's `Accept-Language`, else English |
 | Invitations | The workspace's language when Linedesk has it, else the inviter's, else English |
 | Notifications to members (new call, assigned call, setup emails, admin alerts) | Each recipient's own. The call summary inside is in the workspace's language, as it is written once per call |

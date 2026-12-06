@@ -21,6 +21,8 @@ import {
   renameBusiness,
   savedProposal,
   savedTemplate,
+  savedTimeZonePatch,
+  shownProblems,
   shownTimeZone,
   sourcesLine,
   switchKind,
@@ -381,4 +383,23 @@ describe('the time zone in step 1 (LIN-433)', () => {
       timeZone: 'America/New_York',
     })
   })
+
+  test('the cached settings get the zone shown, also when it is not sent because it follows the country', () => {
+    // Toronto shown after picking Canada in a workspace made in Berlin: not sent (the API moves it), but the hours
+    // step reads it from the cache right after (staging run 2026-12-05: it showed Berlin).
+    expect(savedTimeZonePatch({}, 'America/Toronto')).toEqual({ timeZone: 'America/Toronto' })
+    // Picked by hand: sent, and it no longer follows the country.
+    expect(savedTimeZonePatch({ timeZone: 'America/Chicago' }, 'America/Chicago')).toEqual({
+      timeZone: 'America/Chicago',
+      timeZoneFollowsCountry: false,
+    })
+    expect(savedTimeZonePatch({}, null)).toEqual({})
+  })
+})
+
+test('a field’s problem shows once that field was changed or Continue was tried, never as the page opens', () => {
+  const problems = { kind: 'Choose the kind of business.', phone: 'Finish the number.' }
+  expect(shownProblems(problems, new Set(), false)).toEqual({})
+  expect(shownProblems(problems, new Set(['phone']), false)).toEqual({ phone: 'Finish the number.' })
+  expect(shownProblems(problems, new Set(), true)).toEqual(problems)
 })

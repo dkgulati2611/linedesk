@@ -1,7 +1,7 @@
 // What the owner sees after a forwarding check (onboarding concept, 6c): one line on what happened and the one
 // next thing to try. The check itself runs on the server (phoneNumber.checkForwarding).
-import { type ForwardingCheckView, isRealCall, type LineLookupData } from '@linedesk/actions'
-import type { Call, PhoneNumber } from '@linedesk/db/types'
+import { type ForwardingCheckView, forwardingGuideById, isFallbackGuide, type LineLookupData } from '@linedesk/actions'
+import type { PhoneNumber } from '@linedesk/db/types'
 import { type MessageKey, msg } from '@linedesk/i18n'
 import { brandName } from '../brand.ts'
 import { i18n } from '../i18n/index.tsx'
@@ -128,10 +128,35 @@ const lineTypeText: Record<LineLookupData['lineType'], MessageKey | null> = {
   unknown: null,
 }
 
-/** "Verizon Wireless · mobile", or null when the lookup found nothing worth showing. */
+/**
+ * A carrier's name as the lookup gives it, readable: "QWEST CORPORATION" → "Qwest Corporation", "T-MOBILE USA, INC."
+ * → "T-Mobile USA, INC.". Only a name all in capitals is changed, and only its words of four letters or more: short
+ * ones are mostly initials (LLC, USA), and a word with a sign ("AT&T") keeps its own.
+ */
+export function carrierWords(raw: string): string {
+  const name = raw.trim()
+  if (name !== name.toUpperCase() || !/[A-Z]/.test(name)) return name
+  return name
+    .split(/([\s-]+)/)
+    .map(word =>
+      word.replace(
+        /^([A-Z])([A-Z]{3,})([.,]*)$/,
+        (_, first: string, rest: string, end: string) => first + rest.toLowerCase() + end,
+      ),
+    )
+    .join('')
+}
+
+/**
+ * "Verizon · mobile", or null when the lookup found nothing worth showing. A carrier with a forwarding guide is named
+ * as the guide names it (the lookup's "QWEST CORPORATION" is "CenturyLink (Lumen)", the guide that shows); another
+ * one by its looked-up name (carrierWords).
+ */
 export function lineText(found: LineLookupData): string | null {
   const type = lineTypeText[found.lineType]
-  const parts = [found.carrier, type && i18n().t(type)].filter(Boolean)
+  const guide = forwardingGuideById(found.carrierId)
+  const carrier = guide && !isFallbackGuide(guide) ? guide.name : found.carrier && carrierWords(found.carrier)
+  const parts = [carrier, type && i18n().t(type)].filter(Boolean)
   return parts.length ? parts.join(' · ') : null
 }
 
@@ -158,35 +183,14 @@ export function lookupGuide(
   return pickedByOwner ? { suggest: found } : { preselect: found }
 }
 
-export type ForwardedCall = Pick<
-  Call,
-  'source' | 'direction' | 'from_own_number' | 'outcome' | 'to_number' | 'started_at'
->
-
 /**
- * A real caller reached this number since it was set up: the server's rule for "forwarding works"
- * (apps/api/src/go-live-checklist.ts, forwardingVerifiedFor): over the phone, incoming, not from the business's own
- * phones, not spam (isRealCall), to this number, at or after its `created_at`. In the browser it shows at once, as the
- * call arrives, before the server's checklist is read again.
+ * A number the business phone forwards to, whose forwarding nobody has seen work yet: no real check verified it
+ * (`verified_at`, set with the forwarding_verified milestone; a simulated check never sets it). A call to the number
+ * proves nothing: nothing in it tells a forwarded call from one dialled straight to the Linedesk number. The same rule
+ * as the go-live checklist's forwarding row (apps/api/src/go-live-checklist.ts, forwardingVerifiedFor); until then
+ * Settings › Phone numbers doesn't say "Answering" for it.
  */
-export function realCallReached(
-  number: Pick<PhoneNumber, 'e164' | 'created_at'>,
-  calls: readonly ForwardedCall[],
-): boolean {
-  const since = Date.parse(number.created_at)
-  return calls.some(c => isRealCall(c) && c.to_number === number.e164 && !(Date.parse(c.started_at) < since))
-}
-
-/**
- * A number the business phone forwards to, whose forwarding nobody has seen work yet: no check verified it
- * (`verified_at`, set with the forwarding_verified milestone) and no real caller reached it (realCallReached). The same
- * rule as the go-live checklist's forwarding row; until then Settings › Phone numbers doesn't say "Answering" for it.
- */
-export function forwardingUnverified(
-  number: Pick<PhoneNumber, 'e164' | 'mode' | 'verified_at' | 'created_at'>,
-  calls: readonly ForwardedCall[],
-): boolean {
+export function forwardingUnverified(number: Pick<PhoneNumber, 'mode' | 'verified_at'>): boolean {
   if (number.mode !== 'forward_conditional' && number.mode !== 'forward_all') return false
-  if (number.verified_at) return false
-  return !realCallReached(number, calls)
+  return !number.verified_at
 }

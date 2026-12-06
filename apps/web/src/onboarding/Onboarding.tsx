@@ -14,14 +14,16 @@ import { usePresence } from '../shell/presence.ts'
 import { rejectionReason } from '../shell/rejections.ts'
 import { queueTour } from '../shell/tour.ts'
 import { useAssistantName, useRejection, useRows, useRun } from '../store.tsx'
+import { TelLink } from '../ui/AppLink.tsx'
 import { Button, Icon, Note } from '../ui/kit.tsx'
 import { ActivatedStep, ActivateStep } from './ActivateStep.tsx'
 import { AssistantStep } from './AssistantStep.tsx'
 import { BusinessStep } from './BusinessStep.tsx'
 import { ForClient, useClientWord } from './clientWords.tsx'
-import { Foot, Frame, StepHead } from './Frame.tsx'
+import { forwardingUnverified } from './forwarding-check.ts'
+import { CopyButton, Foot, Frame, StepHead } from './Frame.tsx'
 import {
-  billedExtraNumberCents,
+  billedIncludedNumberMaxCents,
   type DoneLeft,
   doneState,
   draftOpenedFrom,
@@ -46,6 +48,7 @@ import { PickupStep } from './PickupStep.tsx'
 import { PARTNER_CLIENTS_HASH } from './setup-choice.ts'
 import './onboarding.css'
 import { useSetupKeys } from './setup-keys.ts'
+import { usePhoneFormat } from '../workspaceLocale.ts'
 
 type Props = {
   me: Me
@@ -153,8 +156,8 @@ function OnboardingFlow({ me, state, onDone, onRenamed, onReload, onAgentSetup }
         // A partner's draft: later is its partner's setup, never a skipped onboarding.
         onSkip={partnerDraft ? toPartnerSetup : step === 'done' || activating ? undefined : skip}
         exitTitle={partnerDraft ? t('team.partner.setup.finishLaterTitle') : undefined}
-        // The start of the plan ends the setup, as the partner's Activate does: no way off to the agent there.
-        onAgentSetup={step === 'done' || step === 'activate' ? undefined : onAgentSetup}
+        // Every step but the last, the trial card too (the agent page has the same Start your free trial row).
+        onAgentSetup={step === 'done' ? undefined : onAgentSetup}
         brand={partnerWork ? 'install' : 'app'}
         closes={partnerDraft}
       >
@@ -313,7 +316,7 @@ export function StepScreen(p: StepScreenProps) {
           clearError={p.saves.clearSetupError}
           admin={admin}
           // The bill's price only on the install's carrier account, as in Settings › Phone numbers › Add number.
-          extraNumberCents={billedExtraNumberCents(p.me.workspace?.extraNumberCents, p.phone)}
+          includedNumberMaxCents={billedIncludedNumberMaxCents(p.me.workspace?.includedNumberMaxCents, p.phone)}
           partnerManaged={p.me.workspace?.partnerManaged === true}
           oldForwarding={p.pickupMemory.oldForwarding}
           onBack={p.onBack}
@@ -427,6 +430,29 @@ function StarLine() {
   )
 }
 
+/**
+ * The next thing to do on the last step once the assistant answers its number: call it from a phone and hear it
+ * (us-42). One quiet line: the number dials on a phone (tel:), and Copy for a computer.
+ */
+function CallNow({ number, assistant }: { number: string; assistant: string }) {
+  const format = usePhoneFormat()
+  return (
+    <p className="ob-call-now">
+      <span>
+        <T
+          k="onboarding.flow.done.callNow"
+          values={{
+            assistant,
+            number: format(number),
+            tel: chunks => <TelLink number={number}>{chunks}</TelLink>,
+          }}
+        />
+      </span>
+      <CopyButton text={number} />
+    </p>
+  )
+}
+
 /** "You're live" only when calls are really answered; otherwise what is left, with the way to it. */
 function Done({
   onBack,
@@ -451,12 +477,14 @@ function Done({
   const t = useT()
   const word = useClientWord()
   const name = useAssistantName()
+  const format = usePhoneFormat()
   const number = useRows('phone_numbers')[0] ?? null
   const presence = usePresence()
   // The inbox, whatever page the address still named (one from before signing up).
   const openCalls = () => open('#calls')
   const write = useWriteAction()
-  const hasCalls = useRows('calls').length > 0
+  const calls = useRows('calls')
+  const hasCalls = calls.length > 0
   const [adding, setAdding] = useState(false)
   const [sampleError, setSampleError] = useState<string | null>(null)
   const state = doneState(
@@ -464,10 +492,12 @@ function Done({
       number,
       // Not set up, or set up but failing (a used-up quota, LIN-111): either way calls are not answered.
       voiceMissing: presence.kind === 'notAnswering' && presence.reason !== 'number',
-      // LIN-85 (#488): read from the go-live checklist's state once it is on main.
-      forwardingVerified: false,
+      // A real check verified the number (`verified_at`): the go-live checklist's rule. A simulated check never sets it
+      // (the phone step says so), and a call to the number proves nothing: it may have been dialled straight.
+      forwardingVerified: !!number && !forwardingUnverified(number),
       admin,
       assistant: name,
+      format,
     },
     word,
   )
@@ -489,7 +519,7 @@ function Done({
     window.history.replaceState(null, '', href)
     onDone()
   }
-  useSetupKeys({ onEnter: () => void openApp(), onEscape: onBack })
+  useSetupKeys({ onEnter: () => void openApp() })
   // What is left opens in place (design-principles.md rule 14): the phone step, or Server admin, which comes back here.
   function follow(to: NonNullable<DoneLeft['to']>) {
     if ('step' in to) onOpenStep(to.step)
@@ -499,6 +529,7 @@ function Done({
     <>
       <div className="ob-body">
         <StepHead title={state.title} lede={state.lede} />
+        {state.callNow && <CallNow number={state.callNow} assistant={name} />}
         {state.left.length > 0 && (
           <ul className="ob-left">
             {state.left.map(l => (

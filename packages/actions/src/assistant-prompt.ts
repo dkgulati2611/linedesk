@@ -103,24 +103,6 @@ export const BEHAVIOURS = [
     on: true,
     say: null,
   },
-  {
-    // Not a line: with it on, the prompt keeps the contact's and the booked name back when the caller can cancel or
-    // move an appointment (the server checks a change by day and booked name; caller ID can be faked). Off by default:
-    // The maintainers accept that risk (2026-11-15).
-    id: 'ask_booking_name',
-    label: 'Ask for the booking name before changing an appointment',
-    on: false,
-    say: null,
-  },
-  {
-    // Not a line: with it on, a phone caller is matched to their contact (name, notes, history, bookings, the
-    // business's own caller lookup) only when the caller's carrier vouched for the number (STIR/SHAKEN attestation
-    // A); any other call is handled like one from an unknown number. Caller ID is easy to fake. On by default.
-    id: 'verified_caller_only',
-    label: 'Recognize callers only when their carrier verified the number',
-    on: true,
-    say: null,
-  },
 ] as const satisfies readonly {
   id: string
   label: string
@@ -132,7 +114,7 @@ export const BEHAVIOURS = [
 export type BehaviourId = (typeof BEHAVIOURS)[number]['id']
 export const BEHAVIOUR_IDS = BEHAVIOURS.map(b => b.id) as [BehaviourId, ...BehaviourId[]]
 /** Switches that were removed; still accepted from an older web app and dropped, and ignored when stored. */
-export const REMOVED_BEHAVIOUR_IDS = ['emergency_fee', 'ask_referral', 'listed_prices_only'] as const
+export const REMOVED_BEHAVIOUR_IDS = ['emergency_fee', 'ask_referral', 'listed_prices_only', 'verified_caller_only', 'ask_booking_name'] as const
 
 /** Whether a behaviour is on for an assistant: its own choice, else the default. */
 export const behaviourOn = (stored: Readonly<Record<string, boolean>> | null | undefined, id: BehaviourId): boolean =>
@@ -183,7 +165,8 @@ export function aiDisclosureRisk(
   return { level, eu: inEeaOrUk(country) }
 }
 
-const DISCLOSURE = /,?\s*(?:the|an|your|a)\s+(?:virtual|AI)\s+assistant\b/i
+// The comma, or the start of the spaces before the words: a match never starts inside a run of spaces (linear time).
+const DISCLOSURE = /(?:,|(?<!\s))\s*(?:the|an|your|a)\s+(?:virtual|AI)\s+assistant\b/i
 export const disclosesAi = (greeting: string) => DISCLOSURE.test(greeting)
 
 /** The greeting with "…, the AI assistant" after the assistant's name, or a sentence that says it. */
@@ -289,7 +272,7 @@ export function withoutRecordingSentence(greeting: string): string {
 }
 
 /** Sentences, also with the full stops and question marks of Hindi and Japanese. */
-const SENTENCE = /[^.!?。！？।]+[.!?。！？।]+|[^.!?。！？।]+$/g
+const SENTENCE = /(?<![^.!?。！？।])[^.!?。！？।]+(?:[.!?。！？।]+|$)/g
 
 /** A greeting in a language other than English with that language's AI sentence after its first sentence, unless it says it already. */
 function withLocalDisclosure(greeting: string, name: string, language: Language): string {

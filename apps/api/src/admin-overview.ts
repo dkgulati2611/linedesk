@@ -9,15 +9,18 @@ import {
   type ProviderName,
   providerSpec,
 } from '@linedesk/actions'
-import type { Tx } from '@linedesk/db'
-import { sql } from 'drizzle-orm'
+import { provider_settings, type Tx } from '@linedesk/db'
+import { addressListsApply } from '@linedesk/telephony'
+import { and, eq, sql } from 'drizzle-orm'
 import { afterCallTranscriptState } from './after-call-transcript.ts'
 import { db } from './db.ts'
 import { emailSender } from './email.ts'
 import { type InstallType, installType } from './install-type.ts'
 import { livekitStatus, type ServiceStatus } from './livekit-status.ts'
+import { readSyncMode, type ReadSyncMode } from './poll-sync.ts'
 import { listProviderFailures } from './provider-failures.ts'
 import { activeProvider, realtimeInUse } from './provider-settings.ts'
+import { SIP_PROVIDER } from './sip-trunk.ts'
 
 /**
  * List price per call minute in USD, from each provider's US list prices. Rough on
@@ -75,6 +78,11 @@ export const pricePerMinute: Record<ProviderName, number> = {
   cloudflare_saas: 0,
   apns: 0,
   fcm: 0,
+  // Texts cost per message, not per call minute.
+  telnyx_sms: 0,
+  // LiveKit on this server costs nothing per minute; LiveKit Cloud bills by its plan (agent and SIP minutes), which
+  // the overview does not know: not part of this estimate.
+  livekit: 0,
 }
 
 /** After-call transcription, per minute of the recording (only the picked service runs). */
@@ -164,6 +172,8 @@ async function activeRates(tx: Tx): Promise<ActiveRate[]> {
     'bot_check',
     'domains',
     'mobile',
+    'messaging',
+    'call_audio',
     ...((await realtimeInUse(tx)) ? ['stt', 'llm', 'tts'] : ['realtime']),
   ]
   for (const category of categoryNames.filter(c => !skipped.includes(c))) {
@@ -274,11 +284,20 @@ export function publicHealth(
     : { status: 200, body: { ok: true, agent: 'ok' } }
 }
 
-/** Electric, the read sync behind GET /v1/shape: its own health endpoint (200 active, 202 still starting). */
+/**
+ * Electric, the read sync behind GET /v1/shape: its own health endpoint (200 active, 202 still starting). Without
+ * Electric (READ_SYNC=poll) the browser reads Postgres through the API (poll-sync.ts): then it is the database.
+ */
 export async function readSyncStatus(
   electricUrl = process.env.ELECTRIC_URL ?? 'http://localhost:3001',
   words: Words = english,
+  mode: ReadSyncMode = readSyncMode(),
 ): Promise<ServiceStatus> {
+  if (mode === 'poll')
+    return db.execute(sql`select 1`).then(
+      () => ({ ok: true, message: words.t('admin.health.readSync.polling') }),
+      () => ({ ok: false, message: words.t('admin.health.readSync.databaseDown') }),
+    )
   try {
     const res = await fetch(new URL('/v1/health', electricUrl), { signal: AbortSignal.timeout(3000) })
     if (res.status === 200) return { ok: true, message: words.t('admin.health.answering') }
@@ -292,6 +311,15 @@ export async function readSyncStatus(
 export type AdminHealth = {
   /** LiveKit is set in .env (LIVEKIT_URL): call audio is set up, whether or not it answers. */
   livekitConfigured: boolean
+  /** LIVEKIT_URL is LiveKit Cloud: no ports, no local disk for recordings, an address list only support enables. */
+  livekitCloud: boolean
+  /** Whether the inbound trunk takes calls only from the carriers' addresses (livekit-status.ts allowlistStatus). */
+  sipAllowlist: ServiceStatus | null
+  /**
+   * Workspaces whose own phone system sends calls from trusted addresses (no password) while LiveKit does not apply
+   * address lists (sipTrustedStatus); null when there are none or the lists apply.
+   */
+  sipTrusted: ServiceStatus | null
   api: ServiceStatus
   readSync: ServiceStatus
   livekit: ServiceStatus
@@ -312,14 +340,40 @@ async function emailHealth(): Promise<ServiceStatus> {
   return checked.ok && failing ? { ok: false, message: failing.message } : checked
 }
 
+/**
+ * Trusted addresses of workspaces' own phone systems take calls without the password. Where LiveKit does not apply
+ * address lists (LiveKit Cloud before support enabled them) those trunks take calls from anyone: say how many (only
+ * the count, no workspace). New ones are refused (sipTrunk.setTrusted); existing ones stay, so no phone system
+ * stops working without a word.
+ */
+type Env = Record<string, string | undefined>
+
+export async function sipTrustedStatus(words: Words = english, env: Env = process.env): Promise<ServiceStatus | null> {
+  if (addressListsApply(env)) return null
+  const [row] = await db
+    .select({ count: sql<number>`count(distinct ${provider_settings.workspace_id})::int` })
+    .from(provider_settings)
+    .where(and(eq(provider_settings.provider, SIP_PROVIDER), eq(provider_settings.field, 'trusted')))
+  const count = row?.count ?? 0
+  if (!count) return null
+  return {
+    ok: false,
+    message: words.t('admin.livekit.trustedOpen', { count, env: 'LIVEKIT_CLOUD_ALLOWLIST=enabled' }),
+  }
+}
+
 export async function adminHealth(words: Words = english): Promise<AdminHealth> {
-  const [livekit, email, readSync] = await Promise.all([
+  const [livekit, email, readSync, sipTrusted] = await Promise.all([
     livekitStatus(process.env, fetch, words),
     emailHealth(),
     readSyncStatus(undefined, words),
+    sipTrustedStatus(words).catch(() => null),
   ])
   return {
     livekitConfigured: !!livekit.url,
+    livekitCloud: livekit.cloud,
+    sipAllowlist: livekit.allowlist,
+    sipTrusted,
     api: { ok: true, message: words.t('admin.health.answering') },
     readSync,
     livekit: livekit.server,

@@ -8,13 +8,8 @@ import type { Assistant, PhoneNumber } from '@linedesk/db/types'
 import { useT } from '@linedesk/i18n/react'
 import { useEffect, useRef, useState } from 'react'
 import { refreshGoLiveChecklist } from '../inbox/GoLiveChecklist.tsx'
-import {
-  checkResultText,
-  type ForwardedCall,
-  noCheckText,
-  simulatedNothingDialed,
-} from '../onboarding/forwarding-check.ts'
-import { formatNumber, outboundE164 } from '../onboarding/flow.ts'
+import { checkResultText, noCheckText, simulatedNothingDialed } from '../onboarding/forwarding-check.ts'
+import { outboundE164 } from '../onboarding/flow.ts'
 import { useDefaultPhoneCountry } from '../phoneCountry.ts'
 import { codeOf, rejectionText } from '../shell/rejections.ts'
 import { useRun } from '../store.tsx'
@@ -30,6 +25,7 @@ import { StatusMark } from '../ui/StatusMark.tsx'
 import { NumberModeField } from './NumberMode.tsx'
 import { forwardingState, forwards, numberSentence, numberWay, wayValue, worksText } from './phoneNumberModel.ts'
 import { readAction, useWriteAction } from './settings-api.ts'
+import { usePhoneFormat } from '../workspaceLocale.ts'
 
 const POLL_MS = 2000
 
@@ -95,7 +91,6 @@ type Props = {
   number: PhoneNumber
   assistant: Assistant | undefined
   assistants: Assistant[]
-  calls: readonly ForwardedCall[]
   canEdit: boolean
   /** The Answered by row: on Workspace settings › Phone numbers only (an assistant's page is that assistant's). */
   answeredBy?: boolean
@@ -104,20 +99,12 @@ type Props = {
   onManage: () => void
 }
 
-export function NumberCard({
-  number,
-  assistant,
-  assistants,
-  calls,
-  canEdit,
-  answeredBy = true,
-  menu,
-  onManage,
-}: Props) {
+export function NumberCard({ number, assistant, assistants, canEdit, answeredBy = true, menu, onManage }: Props) {
   const t = useT()
+  const phone = usePhoneFormat()
   const run = useRun()
   const name = assistant?.name ?? t('settings.phone.row.theAssistant')
-  const sentence = numberSentence(number, name)
+  const sentence = numberSentence(number, name, phone)
   const [editing, setEditing] = useState<'way' | 'assistant' | null>(null)
   const way = numberWay(number)
   return (
@@ -126,14 +113,10 @@ export function NumberCard({
       className="pn-card"
       title={sentence.title}
       description={sentence.how}
-      actions={
-        <MenuButton title={t('settings.phone.card.actions', { number: formatNumber(number.e164) })} items={menu} />
-      }
+      actions={<MenuButton title={t('settings.phone.card.actions', { number: phone(number.e164) })} items={menu} />}
     >
       <SettingRows>
-        {forwards(number) && (
-          <ForwardingRow number={number} assistant={name} calls={calls} canEdit={canEdit} onManage={onManage} />
-        )}
+        {forwards(number) && <ForwardingRow number={number} assistant={name} canEdit={canEdit} onManage={onManage} />}
         <SettingRow
           title={t('settings.phone.card.way.title', { assistant: name })}
           help={t('settings.phone.card.way.help', { assistant: name })}
@@ -166,7 +149,7 @@ export function NumberCard({
       </SettingRows>
       {editing === 'way' && (
         <Dialog
-          title={formatNumber(number.e164)}
+          title={phone(number.e164)}
           size="sm"
           onClose={() => setEditing(null)}
           footer={
@@ -177,6 +160,7 @@ export function NumberCard({
         >
           <NumberModeField
             mode={number.mode}
+            e164={number.e164}
             name={name}
             disabled={!canEdit}
             onChange={mode => void run('phoneNumber.update', { phoneNumberId: number.id, mode })}
@@ -185,7 +169,7 @@ export function NumberCard({
       )}
       {editing === 'assistant' && (
         <Dialog
-          title={t('settings.phone.card.answeredBy.dialog', { number: formatNumber(number.e164) })}
+          title={t('settings.phone.card.answeredBy.dialog', { number: phone(number.e164) })}
           size="sm"
           onClose={() => setEditing(null)}
           footer={
@@ -219,19 +203,17 @@ export function NumberCard({
 function ForwardingRow({
   number,
   assistant,
-  calls,
   canEdit,
   onManage,
 }: {
   number: PhoneNumber
   assistant: string
-  calls: readonly ForwardedCall[]
   canEdit: boolean
   onManage: () => void
 }) {
   const t = useT()
   const test = useForwardingTest(number, canEdit)
-  const state = forwardingState(number, calls, test.check)
+  const state = forwardingState(number, test.check)
   const [asking, setAsking] = useState(false)
   const [typed, setTyped] = useState('')
   const [starting, setStarting] = useState(false)

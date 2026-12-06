@@ -1,5 +1,6 @@
 // Server handlers of the admin area actions (packages/actions/src/admin.ts).
 import {
+  livekitConnectionComplete,
   type MembershipRole,
   type ProviderCategory,
   type ProviderName,
@@ -22,6 +23,7 @@ import { emailDelivery } from './auth-methods.ts'
 import { createEmailSender, type EmailSender, emailSender, emailSettingsOf, sendNotice } from './email.ts'
 import { emailSafeName, passkeyEnrolmentIssuedEmail, welcomeEmail } from './emails/templates.ts'
 import { db } from './db.ts'
+import { isLivekitCloud } from '@linedesk/telephony'
 import { and, eq, ne, or, sql } from 'drizzle-orm'
 import { toPem } from './apple-sign-in.ts'
 import { Forbidden, type Handler, type HandlerCtx, Reject, wordsOf } from './handler-context.ts'
@@ -42,7 +44,8 @@ import { cancelPartnerInvitationsFrom } from './partner-invitations-cancel.ts'
 import { removeAuthenticator } from './authenticator.ts'
 import { mayReceiveEnrolmentCode } from './admin-step-up.ts'
 import type { Actor } from './context.ts'
-import { checkInstanceEnvSoon, followEmailSettings } from './instance-env.ts'
+import { checkInstanceEnvSoon, followEmailSettings, followLivekitSettings } from './instance-env.ts'
+import { requestInboundTrunkSync } from './inbound-trunk.ts'
 import { forgetEmailCodes } from './install-setup.ts'
 import { dropPendingEmailCodes } from './verifications.ts'
 import { anotherAdminRemains, isEnvAdmin, isInstanceAdmin } from './instance-admin.ts'
@@ -74,7 +77,7 @@ import {
 import { billingRules } from './billing-rules.ts'
 import { missingFields, testAnswer, testProvider, testProviderSaid } from './provider-test.ts'
 import { recentTest, rememberTest } from './setup-checklist.ts'
-import { s3EndpointProblem } from './s3-endpoint.ts'
+import { linkLocalUrl, s3EndpointProblem } from './s3-endpoint.ts'
 import { dropUserPush } from './push.ts'
 import { SecretsKeyError } from './secrets.ts'
 import { monthOf, queueSpendingAlerts, spendingCap } from './spending-cap.ts'
@@ -258,6 +261,7 @@ async function alertChange({ change, provider, actor, money }: Change, senders: 
  */
 function afterSignInChange(onCommit: HandlerCtx['onCommit'], category: ProviderCategory, change: Change) {
   if (moneyCategories.includes(category)) return afterMoneyChange(onCommit, change)
+  if (category === 'call_audio') return afterCallAudioChange(onCommit, change)
   if (!signInCategories.includes(category)) return
   const apply = async () => {
     if (category !== 'email') {
@@ -275,6 +279,36 @@ function afterSignInChange(onCommit: HandlerCtx['onCommit'], category: ProviderC
   // Without the action runner (handler tests): at once.
   if (onCommit) onCommit(apply)
   else void apply().catch(e => console.error('email or sign-in change:', e))
+}
+
+/**
+ * After a change of the LiveKit settings, once it committed: this process uses them from the next request on (other
+ * processes within 15 s), and the inbound trunk and its dispatch rule are written to that LiveKit now, not at the next
+ * periodic sync. The voice agent follows by itself (it restarts after its calls). Every instance admin hears of it, as
+ * with sign-in: whoever sets the LiveKit gets the call audio of every call.
+ */
+function afterCallAudioChange(onCommit: HandlerCtx['onCommit'], change: Change) {
+  const apply = async () => {
+    if (await followLivekitSettings(db)) void requestInboundTrunkSync()
+    await alertChange(change)
+  }
+  if (onCommit) onCommit(apply)
+  else void apply().catch(e => console.error('call audio change:', e))
+}
+
+/**
+ * LiveKit keys that are never stored (security review of #2220): a URL on a link-local or cloud metadata address (the
+ * API sends signed requests there; a private address, such as LiveKit on this server, stays allowed), and a URL, key
+ * and secret that are not all stored together after this change (a stored URL would otherwise get the server's own
+ * key and secret).
+ */
+async function refuseLivekitKeys(tx: Tx, values: Record<string, string>) {
+  if (values.url && (await linkLocalUrl(values.url))) throw Reject.t('server.api.livekitUrlLinkLocal')
+  const stored = Object.entries(await resolveProvider(tx, 'livekit'))
+    .filter(([, value]) => value?.source === 'app')
+    .map(([field]) => field)
+  if (!livekitConnectionComplete([...stored, ...Object.keys(values)]))
+    throw Reject.t('server.api.livekitConnectionIncomplete')
 }
 
 /**
@@ -360,6 +394,7 @@ export const adminHandlers: Record<string, Handler> = {
       const refused = await s3EndpointProblem(input.values.endpoint)
       if (refused) throw new Reject(refused.message)
     }
+    if (input.provider === 'livekit') await refuseLivekitKeys(tx, input.values)
     // Billing keys: only an admin as themselves with the passkey, never while billing is on, never a live key where
     // the server does not allow one (billing-settings.ts).
     // A Sign in with Apple key that does not sign is never stored (apple-sign-in.ts; security review of #1988, M1).
@@ -394,6 +429,9 @@ export const adminHandlers: Record<string, Handler> = {
 
   'provider.setActive': async ({ tx, actor, now, onCommit }, input) => {
     if (moneyCategories.includes(input.category)) refuseMoneyKeysChange(actor)
+    // LiveKit Cloud's egress records on LiveKit's machines: it can write to a bucket, never to this server's disk.
+    if (input.provider === 'file' && isLivekitCloud(process.env.LIVEKIT_URL))
+      throw Reject.t('server.api.recording.localDiskOnCloud')
     if (input.provider) await shareOpenAiKey(tx, input.provider, actor.actorId, now)
     await setActiveProvider(tx, input.category, input.provider, actor.actorId, now)
     // Which mail service sends applies at once, like its keys, and the admins are told (afterSignInChange).

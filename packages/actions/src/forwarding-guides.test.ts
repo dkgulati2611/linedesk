@@ -9,8 +9,10 @@ import {
   forwardingGuideForCarrier,
   forwardingGuides,
   forwardingInstructions,
+  forwardingPath,
   forwardsAbroad,
   guideInCountry,
+  guideKindForLine,
   guideModes,
   guidesForCountry,
   hasForwardingCountry,
@@ -23,6 +25,7 @@ import {
   preselectForwardingCountry,
   searchForwardingGuides,
 } from './forwarding-guides.ts'
+import type { DialGuide, ForwardingGuide } from './forwarding-guides.ts'
 
 const MAYA = '+15035550142'
 
@@ -76,7 +79,9 @@ describe('guide data', () => {
       const modes = guideModes(g)
       // Every guide can do something, or says what to do instead.
       expect(modes.length > 0 || !!g.note).toBe(true)
-      if (modes.length < 2) expect(g.note, `${g.id} lacks a mode and must say so`).toBeTruthy()
+      if (modes.length < 2) expect(g.missingNote ?? g.note, `${g.id} lacks a mode and must say so`).toBeTruthy()
+      // What a guide says about a mode it lacks is only for a guide that lacks one (it shows only in that mode).
+      if (modes.length === 2) expect(g.missingNote, `${g.id} has both modes`).toBeUndefined()
       for (const mode of modes) {
         const steps = g.modes[mode]!
         expect(steps.on.length).toBeGreaterThan(0)
@@ -148,6 +153,12 @@ const PINNED_ON_CODES: Record<string, { conditional: string[] | null; all: strin
   'att-business-line': { conditional: ['*925035550142#', '*905035550142#'], all: ['*725035550142#'] },
   'verizon-landline': { conditional: ['*92 5035550142'], all: ['*72 5035550142'] },
   'cox-business': { conditional: ['*92 5035550142', '*90 5035550142'], all: ['*72 5035550142'] },
+  centurylink: { conditional: null, all: ['*725035550142'] },
+  frontier: { conditional: null, all: ['*725035550142'] },
+  windstream: { conditional: null, all: ['72#5035550142'] },
+  'xfinity-voice': { conditional: null, all: ['*725035550142'] },
+  'spectrum-voice': { conditional: null, all: ['*725035550142'] },
+  'other-landline': { conditional: ['*925035550142', '*905035550142'], all: ['*725035550142'] },
   'zz-other-mobile': {
     conditional: ['**61*+15035550142#', '**67*+15035550142#', '**62*+15035550142#'],
     all: ['**21*+15035550142#'],
@@ -365,7 +376,7 @@ describe('countries', () => {
       PT: 6,
       SE: 7,
       SG: 5,
-      US: 24,
+      US: 30,
       ZA: 6,
     })
     expect(Object.keys(SAMPLE).sort()).toEqual(forwardingCountries.map(c => c.code).sort())
@@ -669,7 +680,7 @@ describe('writing the number', () => {
     expect(on('gb-vodafone', 'forward_all', SAMPLE.GB!)?.[0]).toContain('+447400123456')
     // Bouygues sets every-call forwarding in its voice menu: no code, the note says how.
     expect(on('fr-bouygues', 'forward_all', SAMPLE.FR!)).toBeNull()
-    expect(findGuide('fr-bouygues')!.note).toMatch(/610/)
+    expect(findGuide('fr-bouygues')!.missingNote).toMatch(/610/)
   })
 
   test('PLDT publishes no off codes: the instructions have none, and the note says to ask PLDT', () => {
@@ -713,7 +724,7 @@ describe('cloud phone systems', () => {
         expect(steps.off.length, `${id} ${mode}: how to turn it off`).toBeGreaterThan(0)
       }
       // A mode it can't do says so and what to do instead.
-      if (modes.length < 2) expect(g.note, `${id}: note for the missing mode`).toBeTruthy()
+      if (modes.length < 2) expect(g.missingNote ?? g.note, `${id}: note for the missing mode`).toBeTruthy()
       const help = g.sources[0]!
       expect(new URL(help.url).protocol).toBe('https:')
       expect(new URL(help.url).hostname.endsWith(domain), `${id}: the vendor's own help first`).toBe(true)
@@ -744,5 +755,113 @@ describe('cloud phone systems', () => {
       expect(list.slice(first).every(g => g.kind === 'phone_system')).toBe(true)
     }
     expect(guidesForCountry('US').some(g => g.id === 'quo')).toBe(true)
+  })
+})
+
+describe('landline carriers (a looked-up landline)', () => {
+  test('the lookup names of the big US landline carriers find their guides', () => {
+    expect(forwardingGuideForCarrier('QWEST CORPORATION', 'US', 'landline')?.id).toBe('centurylink')
+    expect(forwardingGuideForCarrier('CenturyLink Communications, LLC', 'US', 'landline')?.id).toBe('centurylink')
+    expect(forwardingGuideForCarrier('Frontier Communications of America', 'US', 'landline')?.id).toBe('frontier')
+    expect(forwardingGuideForCarrier('Windstream Communications', 'US', 'landline')?.id).toBe('windstream')
+    expect(forwardingGuideForCarrier('Pacific Bell', 'US', 'landline')?.id).toBe('att-business-line')
+  })
+
+  test("a carrier with cell and landline service: the line's kind decides", () => {
+    expect(forwardingGuideForCarrier('Verizon New York Inc.', 'US', 'landline')?.id).toBe('verizon-landline')
+    expect(forwardingGuideForCarrier('Verizon Wireless', 'US', 'mobile')?.id).toBe('verizon')
+  })
+
+  test('a landline lists the landline carriers first, the catch-all last', () => {
+    const list = searchForwardingGuides('', 'US', 'landline')
+    expect(list[0]!.kind).toBe('landline')
+    const landlines = list.filter(g => g.kind === 'landline')
+    expect(list.slice(0, landlines.length)).toEqual(landlines)
+    expect(isFallbackGuide(forwardingGuides.find(g => g.id === 'other-landline')!)).toBe(true)
+    expect(searchForwardingGuides('', 'US', 'mobile')[0]!.kind).toBe('mobile')
+  })
+
+  test('the kind of guide a line type fits', () => {
+    expect(guideKindForLine('landline')).toBe('landline')
+    expect(guideKindForLine('voip')).toBe('landline')
+    expect(guideKindForLine('mobile')).toBe('mobile')
+    expect(guideKindForLine(null)).toBeNull()
+  })
+})
+
+describe('what the guide offers for the mode chosen (LIN-1015)', () => {
+  const guide = (id: string) => forwardingGuideById(id)!
+  // Carrier capability × mode → what shows.
+  const table: [id: string, mode: 'forward_conditional' | 'forward_all', path: Record<string, unknown>][] = [
+    // Full codes (GSM: not answered, busy, unreachable; every call).
+    ['att', 'forward_conditional', { kind: 'steps', mode: 'forward_conditional', missing: [] }],
+    ['att', 'forward_all', { kind: 'steps', mode: 'forward_all', missing: [] }],
+    // One code for the calls you miss (Verizon *71): nothing missing.
+    ['verizon', 'forward_conditional', { kind: 'steps', mode: 'forward_conditional', missing: [] }],
+    // A landline with a code only for every call: every call as the one-click choice, or ask the carrier.
+    ['centurylink', 'forward_conditional', { kind: 'switch', mode: 'forward_all', ask: true }],
+    ['centurylink', 'forward_all', { kind: 'steps', mode: 'forward_all', missing: [] }],
+    // The generic landline: both modes.
+    ['other-landline', 'forward_conditional', { kind: 'steps', mode: 'forward_conditional', missing: [] }],
+    // The phone's own settings (an unknown cell carrier): steps, no parts claimed.
+    ['other-mobile', 'forward_conditional', { kind: 'steps', mode: 'forward_conditional', missing: [] }],
+  ]
+  test.each(table)('%s, %s', (id, mode, path) => {
+    expect(forwardingPath(guide(id), mode)).toMatchObject(path)
+  })
+
+  // What the guide says fits the mode shown (LIN-1017): after the one-click switch to every call, CenturyLink's "has a
+  // code only for forwarding every call: forward every call, or ask …" is out of date and no longer shows.
+  const notes: [id: string, mode: 'forward_conditional' | 'forward_all', note: RegExp | null][] = [
+    ['centurylink', 'forward_conditional', /code only for forwarding every call/],
+    ['centurylink', 'forward_all', null],
+    ['google-voice', 'forward_conditional', /can’t forward only the calls you miss/],
+    ['google-voice', 'forward_all', null],
+    // A guide that lacks every-call forwarding: its words about it show only when every call is chosen.
+    ['fr-bouygues', 'forward_all', /610/],
+    ['fr-bouygues', 'forward_conditional', null],
+    // A note true in every mode stays next to the steps.
+    ['other-landline', 'forward_conditional', /standard North American codes/],
+    ['total-wireless', 'forward_all', /some phones/],
+    ['total-wireless', 'forward_conditional', /some phones/],
+  ]
+  test.each(notes)('note: %s, %s', (id, mode, note) => {
+    const said = forwardingPath(guide(id), mode).note
+    if (note) expect(said).toMatch(note)
+    else expect(said).toBeNull()
+  })
+
+  test('a part no code covers is named; a guide without anything offers the request and the fallback', () => {
+    const base = guide('other-landline') as DialGuide
+    const noBusy: DialGuide = {
+      ...base,
+      modes: { forward_conditional: { on: [{ code: '*92{number}', when: 'Not answered' }], off: [] } },
+    }
+    expect(forwardingPath(noBusy, 'forward_conditional')).toMatchObject({
+      kind: 'steps',
+      mode: 'forward_conditional',
+      missing: ['busy'],
+    })
+    expect(forwardingPath(noBusy, 'forward_all')).toMatchObject({
+      kind: 'switch',
+      mode: 'forward_conditional',
+      ask: true,
+    })
+    expect(forwardingPath({ ...base, modes: {} }, 'forward_all')).toMatchObject({ kind: 'ask', ask: true })
+    // A phone system is not asked like a carrier.
+    const system = forwardingGuides.find(g => g.kind === 'phone_system')!
+    expect(forwardingPath({ ...system, modes: {} } as ForwardingGuide, 'forward_conditional')).toMatchObject({
+      kind: 'ask',
+      ask: false,
+    })
+  })
+
+  test('every guide in every mode has a path, and a switch always has the codes it offers', () => {
+    for (const g of forwardingGuides)
+      for (const mode of ['forward_conditional', 'forward_all'] as const) {
+        const path = forwardingPath(g, mode)
+        if (path.kind === 'switch') expect(g.modes[path.mode], g.id).toBeTruthy()
+        if (path.kind === 'steps') expect(g.modes[mode], g.id).toBeTruthy()
+      }
   })
 })

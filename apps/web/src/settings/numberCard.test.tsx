@@ -5,6 +5,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 
 vi.mock('../phoneCountry.ts', () => ({ useDefaultPhoneCountry: () => 'US' }))
+// The workspace's national format (staging run 2026-12-05: the card wrote the number with its country code).
+vi.mock('../workspaceLocale.ts', () => ({
+  usePhoneFormat: () => (e164: string) => `(${e164.slice(2, 5)}) ${e164.slice(5, 8)}-${e164.slice(8)}`,
+}))
 vi.mock('./settings-api.ts', () => ({ readAction: vi.fn(() => new Promise(() => {})), useWriteAction: () => vi.fn() }))
 vi.mock('../store.tsx', () => ({ useRun: () => vi.fn() }))
 vi.mock('../inbox/GoLiveChecklist.tsx', () => ({ refreshGoLiveChecklist: vi.fn() }))
@@ -31,7 +35,6 @@ const render = (answeredBy: boolean, n: PhoneNumber = number) =>
       number={n}
       assistant={maya}
       assistants={[maya, leo]}
-      calls={[]}
       canEdit
       answeredBy={answeredBy}
       menu={[]}
@@ -42,7 +45,7 @@ const render = (answeredBy: boolean, n: PhoneNumber = number) =>
 describe('the number card', () => {
   test('says how calls reach the assistant, the forwarding state and the way in', () => {
     const html = render(true)
-    expect(html).toContain('Calls you miss on your number +1 503 555 0100 go to Maya.')
+    expect(html).toContain('Calls you miss on your number (503) 555-0100 go to Maya.')
     expect(html).toContain('Works · checked Nov 24')
     expect(html).toContain('How calls reach Maya&#x27;s number')
     expect(html).toContain('Answered by')
@@ -54,7 +57,7 @@ describe('the number card', () => {
 
   test('a number customers dial itself has no Forwarding row', () => {
     const html = render(false, { ...number, mode: 'new' })
-    expect(html).toContain('Callers dial +1 503 555 0142. Maya answers.')
+    expect(html).toContain('Callers dial (503) 555-0142. Maya answers.')
     expect(html).not.toContain('Forwarding')
   })
 })

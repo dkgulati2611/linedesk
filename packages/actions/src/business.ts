@@ -418,7 +418,11 @@ export const businessSearch = defineAction({
   name: 'business.search',
   description:
     'Find the business in Google Places by name and city ("Brightwater Plumbing, Portland"): up to 5 listings with name and address. `lookup` is false when this install has no business lookup set up. Changes nothing.',
-  input: z.object({ query: z.string().trim().min(2).max(BUSINESS_QUERY_MAX) }),
+  input: z.object({
+    query: z.string().trim().min(2).max(BUSINESS_QUERY_MAX),
+    // The language the listings are shown in (the person's UI language, "en"); else the workspace's.
+    language: z.string().trim().max(10).optional(),
+  }),
   permission: 'settings:write',
   readOnly: true,
 })
@@ -475,6 +479,8 @@ export const businessImport = defineAction({
       placeId: placeId.optional(),
       name: z.string().trim().max(BUSINESS_NAME_MAX).optional(),
       website: z.string().trim().max(2000).optional(),
+      // The language the listing is read in (the person's UI language, "en", as business.search); else the workspace's.
+      language: z.string().trim().max(10).optional(),
     })
     .refine(i => i.placeId || i.name || i.website, { message: 'give the listing, the business name or its website' }),
   permission: 'settings:write',

@@ -6,15 +6,21 @@ import {
   activationTimeline,
   trialSteps,
   EMERGENCY_NOTE,
+  emergencyWords,
   ALSO_PERSON,
   areaCodeIn,
   areaCodeOf,
   assistantChanges,
   billedNumberNote,
+  buyQuestion,
+  freeNumberNote,
+  numbersFreeHere,
+  foreignNumberChoice,
+  foreignNumberText,
   doneState,
   rejectionStep,
   urgentCasesFrom,
-  billedExtraNumberCents,
+  billedIncludedNumberMaxCents,
   buyingCountry,
   buyUnavailableText,
   carrierName,
@@ -153,29 +159,21 @@ test('the assistant step saves only what changed', () => {
   })
 })
 
-test('the hours step starts at 9 to 5 on weekdays in the browser zone, or shows what was saved', () => {
-  const fresh = firstHoursDraft(
-    { businessHours: [], businessHoursOn: false, timeZone: 'America/New_York' },
-    'America/Los_Angeles',
-  )
+test('the hours step starts at 8 to 5 on weekdays in the saved time zone, or shows what was saved', () => {
+  // The business step saved Los Angeles; the browser's zone (New York, say) does not matter.
+  const fresh = firstHoursDraft({ businessHours: [], businessHoursOn: false, timeZone: 'America/Los_Angeles' })
   expect(fresh.on).toBe(true)
   expect(fresh.timeZone).toBe('America/Los_Angeles')
-  expect(fresh.days.filter(d => d.open).map(d => [d.weekday, d.start, d.end])).toEqual(
-    [1, 2, 3, 4, 5].map(w => [w, '09:00', '17:00']),
+  expect(fresh.days.filter(d => d.spans.length).map(d => [d.weekday, d.spans])).toEqual(
+    [1, 2, 3, 4, 5].map(w => [w, [{ start: '08:00', end: '17:00' }]]),
   )
-  expect(
-    firstHoursDraft({ businessHours: [], businessHoursOn: false, timeZone: 'America/Denver' }, null).timeZone,
-  ).toBe('America/Denver')
-  const back = firstHoursDraft(
-    {
-      businessHours: [{ weekday: 6, start: '10:00', end: '14:00' }],
-      businessHoursOn: false,
-      timeZone: 'America/Denver',
-    },
-    'America/Los_Angeles',
-  )
+  const back = firstHoursDraft({
+    businessHours: [{ weekday: 6, start: '10:00', end: '14:00' }],
+    businessHoursOn: false,
+    timeZone: 'America/Denver',
+  })
   expect(back).toMatchObject({ on: false, timeZone: 'America/Denver' })
-  expect(back.days.filter(d => d.open).map(d => d.weekday)).toEqual([6])
+  expect(back.days.filter(d => d.spans.length).map(d => d.weekday)).toEqual([6])
 })
 
 test('US numbers are read the way people type them', () => {
@@ -218,6 +216,16 @@ test('a bought number the business forwards to is bought with that forwarding, n
   })
   expect(phoneSetupInput({ kind: 'new', areaCode: '503', confirmed: true }, 'forward_all')).toEqual({
     input: { areaCode: '503', purchase: true, mode: 'forward_all' },
+  })
+})
+
+test('a number of another type (a US toll-free one) is bought with its type and without an area code (LIN-963)', () => {
+  const fields = { number: '', areaCode: '503', confirmed: true, numberType: 'toll_free' as const }
+  expect(phoneOptionSetup('new', fields, 'forward_conditional')).toEqual({
+    input: { numberType: 'toll_free', purchase: true, mode: 'new' },
+  })
+  expect(phoneOptionSetup('forward', { ...fields, areaCode: '' }, 'forward_all')).toEqual({
+    input: { numberType: 'toll_free', purchase: true, mode: 'forward_all' },
   })
 })
 
@@ -300,20 +308,29 @@ test('renaming the assistant keeps the greeting in step', () => {
   expect(renameInGreeting('Hello', 'Maya', 'Maya')).toBe('Hello')
 })
 
-test('the price note says what an included first number and an extra one cost (LIN-645)', () => {
-  expect(numberCharge(300, 'telnyx', 0)).toBe('included')
-  expect(billedNumberNote(300, 'telnyx', 0)).toBe('Your first number is included in your plan.')
-  expect(numberCharge(300, 'telnyx', 1)).toBe('$3')
-  expect(numberCharge(null, 'telnyx', 0)).toBeNull()
-  expect(numberCharge(300, 'dev', 0)).toBeNull()
+test('the price note says what an included first number and a paid one cost: the carrier price, 1:1 (LIN-645, LIN-938)', () => {
+  expect(numberCharge(200, 'telnyx', 0, 'US')).toBe('included')
+  expect(billedNumberNote(200, 'telnyx', 0, 'US')).toBe('Your first number is included in your plan.')
+  // A further number costs its carrier price, at least $3 (NUMBER_MIN_CENTS): $3 in the US ($1 at the carrier), $3 in Puerto Rico.
+  expect(numberCharge(200, 'telnyx', 1, 'US')).toBe('$3')
+  expect(numberCharge(200, 'telnyx', 1, 'PR')).toBe('$3')
+  // A first number above the cut-off is paid in full (Japan: $4.50).
+  expect(numberCharge(300, 'telnyx', 0, 'JP')).toBe('$4.50')
+  expect(numberCharge(null, 'telnyx', 0, 'US')).toBeNull()
+  expect(numberCharge(200, 'dev', 0, 'US')).toBeNull()
+  // Another type picked in the number table is priced as that type, not as the country's own (Colombia: local $13.50,
+  // mobile $20).
+  expect(numberCharge(3000, 'telnyx', 1, 'CO')).toBe('$13.50')
+  expect(numberCharge(3000, 'telnyx', 1, 'CO', 'mobile')).toBe('$20')
+  expect(numberCharge(3000, 'telnyx', 0, 'CO', 'mobile')).toBe('included')
 })
 
 test("the bill's extra-number price only on the install's carrier account, in onboarding as in Settings (LIN-645)", () => {
-  expect(billedExtraNumberCents(300, { account: 'install' })).toBe(300)
-  expect(billedExtraNumberCents(300, { account: 'workspace' })).toBeNull()
+  expect(billedIncludedNumberMaxCents(300, { account: 'install' })).toBe(300)
+  expect(billedIncludedNumberMaxCents(300, { account: 'workspace' })).toBeNull()
   // An older server sends no account: the install's, as before.
-  expect(billedExtraNumberCents(300, {})).toBe(300)
-  expect(billedExtraNumberCents(undefined, null)).toBeNull()
+  expect(billedIncludedNumberMaxCents(300, {})).toBe(300)
+  expect(billedIncludedNumberMaxCents(undefined, null)).toBeNull()
 })
 
 describe('dialPath', () => {
@@ -517,11 +534,23 @@ test('done says live only when calls are really answered', () => {
     live: false,
     left: [{ label: 'Connect your number', to: { step: 'phone' }, action: 'Connect' }],
   })
-  const forwarded = { e164: '+15035550142', mode: 'forward_conditional' as const }
+  const forwarded = { e164: '+15035550142', mode: 'forward_conditional' as const, carrier_account: 'install' as const }
   const almost = doneState({ ...base, number: forwarded })
   expect(almost.live).toBe(false)
-  expect(almost.lede).toBe('Maya answers +1 503 555 0142 once forwarding is on.')
+  // Maya already answers her own number (us-42): the lede says so, and the next thing is to call it now.
+  expect(almost.lede).toBe(
+    'Maya already answers +1 503 555 0142. Calls you miss on your own number go there once forwarding is on.',
+  )
+  expect(almost.callNow).toBe('+15035550142')
+  expect(doneState({ ...base, number: { ...forwarded, mode: 'forward_all' } }).lede).toBe(
+    'Maya already answers +1 503 555 0142. Calls to your own number go there once forwarding is on.',
+  )
   expect(almost.left).toEqual([{ label: 'Turn on call forwarding', to: { step: 'phone' }, action: 'Show how' }])
+  // Not while the voice service is missing (nobody answers yet), nor for a number of the business's own phone system.
+  expect(doneState({ ...base, number: forwarded, voiceMissing: true }).callNow).toBeNull()
+  expect(doneState({ ...base, number: { ...forwarded, carrier_account: 'sip' } }).callNow).toBeNull()
+  expect(doneState({ ...base, number: { ...forwarded, mode: 'new' } }).callNow).toBe('+15035550142')
+  expect(doneState({ ...base, number: null }).callNow).toBeNull()
   expect(doneState({ ...base, number: forwarded, forwardingVerified: true }).title).toBe("You're live")
   expect(doneState({ ...base, number: { ...forwarded, mode: 'new' } }).live).toBe(true)
   const noVoice = doneState({ ...base, number: { ...forwarded, mode: 'new' }, voiceMissing: true })
@@ -675,7 +704,18 @@ test('the emergency note under "Urgent means" names the workspace country\'s num
     'Emergencies (danger to people, fire, a gas smell): Maya tells the caller to hang up and call 911.',
   )
   expect(EMERGENCY_NOTE('Maya', 'AU')).toContain('call 000.')
-  expect(EMERGENCY_NOTE('Maya', 'BR')).toContain('call the local emergency number.')
+  expect(EMERGENCY_NOTE('Maya', 'HN')).toContain('call 911.')
+  expect(EMERGENCY_NOTE('Maya', 'AE')).toContain('call 999 for the police, 998 for an ambulance or 997 for fire.')
+  expect(EMERGENCY_NOTE('Maya', 'JP')).toContain('call 110 for the police or 119 for fire and an ambulance.')
+  expect(EMERGENCY_NOTE('Maya', 'TM')).toContain('call the local emergency number.')
+})
+
+test('the emergency words name each service only where its number differs', () => {
+  expect(emergencyWords('US')).toBe('911')
+  expect(emergencyWords('CN')).toBe('110 for the police, 120 for an ambulance or 119 for fire')
+  expect(emergencyWords('SG')).toBe('999 for the police or 995 for fire and an ambulance')
+  expect(emergencyWords('RW')).toBe('912 for an ambulance or 112 for the police and fire')
+  expect(emergencyWords(null)).toBe('the local emergency number')
 })
 
 test('"no number available in area code" becomes the sentence that offers the nearby area codes (LIN-313)', () => {
@@ -688,13 +728,62 @@ test('"no number available in area code" becomes the sentence that offers the ne
   expect(isNoneFreeText(null)).toBe(false)
 })
 
-test('on a bill, the price line says the first number is included and what each extra one costs', () => {
-  expect(billedNumberNote(300, 'telnyx', 0)).toBe('Your first number is included in your plan.')
-  expect(billedNumberNote(300, 'telnyx', 1)).toBe('Each extra number is $3 a month, paid from your balance.')
-  expect(billedNumberNote(350, 'telnyx', 2)).toBe('Each extra number is $3.50 a month, paid from your balance.')
+test('on a bill, the price line says the first number is included and what a paid one costs', () => {
+  expect(billedNumberNote(200, 'telnyx', 0, 'US')).toBe('Your first number is included in your plan.')
+  expect(billedNumberNote(200, 'telnyx', 1, 'US')).toBe('$3 a month, paid from your balance.')
+  expect(billedNumberNote(300, 'telnyx', 0, 'JP')).toBe(
+    '$4.50 a month, paid from your balance. Your plan includes a first number up to $3 a month.',
+  )
   // Off billing, a comped bill or the workspace's own carrier (null), and development mode: the carrier's line.
-  expect(billedNumberNote(null, 'telnyx', 1)).toBeNull()
-  expect(billedNumberNote(300, 'dev', 1)).toBeNull()
+  expect(billedNumberNote(null, 'telnyx', 1, 'US')).toBeNull()
+  expect(billedNumberNote(200, 'dev', 1, 'US')).toBeNull()
+})
+
+test('a business without local numbers gets a US number to forward to; a dearer local one may switch (LIN-938)', () => {
+  // South Korea: no numbers at the carrier; France: only after a business check (not offered yet). Both must go abroad.
+  expect(foreignNumberChoice({ country: 'KR', source: 'explicit' })).toEqual({
+    home: 'KR',
+    why: 'foreign',
+    required: true,
+  })
+  expect(foreignNumberChoice({ country: 'FR', source: 'sign_up_location' })).toEqual({
+    home: 'FR',
+    why: 'documents',
+    required: true,
+  })
+  // The US itself, a country with local numbers, and the US fallback: nothing abroad.
+  expect(foreignNumberChoice({ country: 'US', source: 'explicit' })).toBeNull()
+  expect(foreignNumberChoice({ country: 'CA', source: 'explicit' }, undefined, 200)).toBeNull()
+  expect(foreignNumberChoice({ country: 'TH', source: 'default' })).toBeNull()
+  // Puerto Rico's $3 number above a $2 cut-off: the US number is offered as a choice, not required.
+  expect(foreignNumberChoice({ country: 'PR', source: 'explicit' }, undefined, 200)).toEqual({
+    home: 'PR',
+    why: 'dearer',
+    required: false,
+  })
+  expect(foreignNumberText('TH', 'foreign')).toBe(
+    "There are no local numbers for Thailand yet. Get a United States number and forward your business line to it. Calls from your customers are then forwarded abroad, an international call on your phone carrier's bill.",
+  )
+  // The purchase asks for the US number, as a forwarding target.
+  expect(
+    phoneOptionSetup(
+      'forward',
+      { number: '', areaCode: '503', confirmed: true, foreignNumber: true },
+      'forward_conditional',
+    ),
+  ).toEqual({ input: { areaCode: '503', purchase: true, mode: 'forward_conditional', foreignNumber: true } })
+})
+
+test('a workspace with no bill on Linedesk Cloud is told the number costs it nothing', () => {
+  expect(numbersFreeHere(true, { account: 'install', provider: 'telnyx' })).toBe(true)
+  expect(numbersFreeHere(true, {})).toBe(true)
+  // Its own carrier account bills the workspace; development mode buys nothing real; an older server: no field.
+  expect(numbersFreeHere(true, { account: 'workspace', provider: 'telnyx' })).toBe(false)
+  expect(numbersFreeHere(true, { provider: 'dev' })).toBe(false)
+  expect(numbersFreeHere(undefined, { provider: 'telnyx' })).toBe(false)
+  expect(freeNumberNote()).toBe('Free for you: you pay nothing for the number or its calls.')
+  expect(buyQuestion('telnyx', '6221', 'free')).toBe('Buy a number in area code 6221? It costs you nothing.')
+  expect(buyQuestion('telnyx', '', 'free')).toBe('Buy a new number? It costs you nothing.')
 })
 
 describe('the activation step', () => {

@@ -24,6 +24,7 @@ import { phoneSystemGuides } from './forwarding-guides/phone-systems.ts'
 import {
   type DialCode,
   type DialGuide,
+  type DialSteps,
   type ForwardingGuide,
   type ForwardingMode,
   GSM_CHECK,
@@ -36,6 +37,7 @@ import {
   type SettingsGuide,
 } from './forwarding-guides/shared.ts'
 import { english, type Words } from './words.ts'
+import { WITH_THE } from './phone-input.ts'
 
 export type {
   DialCode,
@@ -58,6 +60,11 @@ export const guideKindLabels: Record<GuideKind, string> = {
 }
 
 // Sources used by several guides.
+/** Words shared by the guides below (one text each). */
+const NOT_ANSWERED = 'Not answered'
+const BUSY = 'Busy'
+const STAR_CODE_PITFALL = 'Dial the code, wait for the dial tone, then the number.'
+
 const TMOBILE_CODES = {
   url: 'https://www.t-mobile.com/support/plans-features/self-service-short-codes',
   label: 'T-Mobile self-service short codes',
@@ -84,6 +91,34 @@ const VERIZON_PITFALLS = [
 ] as const
 
 /** Every guide, mobile first, then landlines, then phone systems. The first one is the default choice. */
+
+/**
+ * A US landline carrier that documents a code only for forwarding every call (*72 on, *73 off unless it says other
+ * codes): the calls the owner misses need the carrier (no code is made up for them). `url`: the carrier's own page.
+ */
+function usLandline(g: {
+  id: string
+  name: string
+  aliases: string[]
+  url: string
+  on?: string
+  off?: string
+}): DialGuide {
+  return {
+    id: g.id,
+    name: g.name,
+    kind: 'landline',
+    countries: ['US'],
+    aliases: g.aliases,
+    how: 'dial',
+    numberFormat: 'ten',
+    modes: { forward_all: { on: [{ code: g.on ?? '*72{number}' }], off: [{ code: g.off ?? '*73' }] } },
+    missingNote: `${g.name} has a code only for forwarding every call: forward every call, or ask the carrier to forward the calls you miss (no answer, busy).`,
+    pitfalls: [STAR_CODE_PITFALL],
+    sources: [{ url: g.url, label: g.name }],
+  }
+}
+
 export const forwardingGuides: readonly ForwardingGuide[] = [
   // ---- Mobile: Verizon and brands on its network ----
   {
@@ -334,7 +369,7 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
     how: 'dial',
     numberFormat: 'ten',
     modes: {
-      forward_conditional: { on: [{ code: '**61*{number}#', when: 'Not answered' }], off: [{ code: '##61#' }] },
+      forward_conditional: { on: [{ code: '**61*{number}#', when: NOT_ANSWERED }], off: [{ code: '##61#' }] },
       forward_all: { on: [{ code: '**21*{number}#' }], off: [{ code: '##21#' }] },
     },
     check: GSM_CHECK,
@@ -359,8 +394,8 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
     modes: {
       forward_conditional: {
         on: [
-          { code: '*61*{number}#', when: 'Not answered' },
-          { code: '*67*{number}#', when: 'Busy' },
+          { code: '*61*{number}#', when: NOT_ANSWERED },
+          { code: '*67*{number}#', when: BUSY },
           { code: '*62*{number}#', when: 'Phone off or no signal' },
         ],
         off: [{ code: '#61#' }, { code: '#67#' }, { code: '#62#' }],
@@ -410,7 +445,8 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
       },
     },
     check: 'Google Fi app › Phone settings › Call forwarding',
-    note: 'Google Fi can’t forward only the calls you miss. Forward every call, or give your assistant its own new number.',
+    missingNote:
+      'Google Fi can’t forward only the calls you miss. Forward every call, or give your assistant its own new number.',
     pitfalls: ['Codes and the phone’s own forwarding settings don’t work on Fi; only the Fi app does.'],
     sources: [{ url: 'https://support.google.com/fi/answer/6201380?hl=en', label: 'Google Fi: call forwarding' }],
   },
@@ -496,8 +532,8 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
     modes: {
       forward_conditional: {
         on: [
-          { code: '*92 {number}', when: 'Not answered' },
-          { code: '*90 {number}', when: 'Busy' },
+          { code: '*92 {number}', when: NOT_ANSWERED },
+          { code: '*90 {number}', when: BUSY },
         ],
         off: [{ code: '*93' }, { code: '*91' }],
       },
@@ -532,14 +568,23 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
       'u-verse voice',
       'bellsouth',
       'pacific bell',
+      'southwestern bell',
+      'ohio bell',
+      'illinois bell',
+      'michigan bell',
+      'indiana bell',
+      'wisconsin bell',
+      'nevada bell',
+      'ameritech',
+      'southern new england telephone',
     ],
     how: 'dial',
     numberFormat: 'ten',
     modes: {
       forward_conditional: {
         on: [
-          { code: '*92{number}#', when: 'Not answered' },
-          { code: '*90{number}#', when: 'Busy' },
+          { code: '*92{number}#', when: NOT_ANSWERED },
+          { code: '*90{number}#', when: BUSY },
         ],
         off: [{ code: '*93#' }, { code: '*91#' }],
       },
@@ -563,7 +608,7 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
     name: 'Verizon Fios or business landline',
     kind: 'landline',
     countries: ['US'],
-    aliases: ['verizon fios', 'fios', 'verizon business', 'verizon landline', 'fios digital voice'],
+    aliases: ['verizon fios', 'fios', 'verizon business', 'verizon landline', 'fios digital voice', 'verizon'],
     how: 'dial',
     numberFormat: 'ten',
     modes: {
@@ -574,7 +619,7 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
       forward_all: { on: [{ code: '*72 {number}' }], off: [{ code: '*73' }] },
     },
     pitfalls: [
-      'Dial the star code, wait for the tone, then the number.',
+      STAR_CODE_PITFALL,
       'Verizon calls the new number once to confirm: your assistant answers that call, so the code takes.',
       'In some areas busy and no-answer forwarding is set up by Verizon. If *92 is refused, use My Verizon › Calling Features, or forward every call.',
     ],
@@ -600,8 +645,8 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
     modes: {
       forward_conditional: {
         on: [
-          { code: '*92 {number}', when: 'Not answered' },
-          { code: '*90 {number}', when: 'Busy' },
+          { code: '*92 {number}', when: NOT_ANSWERED },
+          { code: '*90 {number}', when: BUSY },
         ],
         off: [{ code: '*93' }, { code: '*91' }],
       },
@@ -656,6 +701,61 @@ export const forwardingGuides: readonly ForwardingGuide[] = [
         label: 'Spectrum Business: call forwarding',
       },
     ],
+  },
+  usLandline({
+    id: 'centurylink',
+    name: 'CenturyLink (Lumen)',
+    aliases: ['centurylink', 'century link', 'lumen', 'qwest', 'embarq', 'centurytel', 'level 3'],
+    url: 'https://www.centurylink.com/home/help/home-phone/calling-features/use-call-forwarding-to-send-your-calls-to-another-phone.html',
+  }),
+  usLandline({
+    id: 'frontier',
+    name: 'Frontier',
+    aliases: ['frontier communications', 'citizens telecom', 'citizens utilities', 'frontier fiber'],
+    url: 'https://frontier.com/helpcenter/phone/calling-features',
+  }),
+  usLandline({
+    id: 'windstream',
+    name: 'Windstream (Kinetic)',
+    aliases: ['windstream', 'kinetic', 'kinetic by windstream', 'alltel'],
+    // Windstream's own codes (its page: 72#, in a few areas *72 or #72, which the other codes' pitfall covers).
+    on: '72#{number}',
+    off: '73#',
+    url: 'https://www.windstream.com/support/phone/Features-and-Information-of-Local-Phone',
+  }),
+  usLandline({
+    id: 'xfinity-voice',
+    name: 'Xfinity Voice',
+    aliases: ['xfinity voice', 'xfinity home phone', 'comcast voice', 'comcast digital voice', 'comcast ip phone'],
+    url: 'https://www.xfinity.com/support/articles/forward-calls-with-call-forwarding',
+  }),
+  usLandline({
+    id: 'spectrum-voice',
+    name: 'Spectrum Voice (home phone)',
+    aliases: ['spectrum voice', 'spectrum home phone', 'charter voice', 'charter fiberlink', 'time warner cable'],
+    url: 'https://www.spectrum.net/support/home-phone/handset-calling-features-and-star-codes',
+  }),
+  {
+    id: 'other-landline',
+    name: 'Another landline carrier',
+    kind: 'landline',
+    countries: ['US'],
+    aliases: ['other', 'landline', 'desk phone'],
+    how: 'dial',
+    numberFormat: 'ten',
+    modes: {
+      forward_conditional: {
+        on: [
+          { code: '*92{number}', when: NOT_ANSWERED },
+          { code: '*90{number}', when: BUSY },
+        ],
+        off: [{ code: '*93' }, { code: '*91' }],
+      },
+      forward_all: { on: [{ code: '*72{number}' }], off: [{ code: '*73' }] },
+    },
+    note: 'These are the standard North American codes most landlines use; your carrier’s can differ. If a code is refused, ask your carrier.',
+    pitfalls: [STAR_CODE_PITFALL],
+    sources: [{ url: 'https://nationalnanpa.com/number_resource_info/vsc_definitions.html', label: 'NANPA' }],
   },
   // ---- Other countries (one file per region) and phone systems ----
   ...americasGuides,
@@ -831,7 +931,8 @@ export function abroadWarning(
   guide?: ForwardingGuide | null,
 ): { kind: 'blocked' | 'abroad'; text: string } | null {
   if (!country || country === OTHER_COUNTRY) return null
-  const where = countryName(country)
+  // English guide text: "the United Kingdom", "Germany".
+  const where = `${WITH_THE.has(country.toUpperCase()) ? 'the ' : ''}${countryName(country)}`
   // A carrier that forwards only within its country refuses a number of another country even on the same calling
   // code (a US number from a Canadian line).
   const own = phoneCountry(e164)
@@ -869,20 +970,27 @@ const normalize = (name: string) =>
  * never picks one, and the picker search lists one only after every real carrier that matches.
  */
 export const isFallbackGuide = (g: ForwardingGuide) =>
-  g.id === 'other-mobile' || /-other-mobile$/.test(g.id) || g.id.startsWith('zz-')
+  g.id === 'other-mobile' || g.id === 'other-landline' || /-other-mobile$/.test(g.id) || g.id.startsWith('zz-')
+
+/** The kind of guide a looked-up line type fits: a cell phone, or a landline (a VoIP line forwards like one). */
+export const guideKindForLine = (lineType: string | null | undefined): GuideKind | null =>
+  lineType === 'mobile' ? 'mobile' : lineType === 'landline' || lineType === 'voip' ? 'landline' : null
 
 /**
  * The guide for a carrier name as a lookup or the owner writes it ("Verizon Wireless", "T-Mobile USA, Inc.",
  * "OpenPhone"), or undefined. Matches the name or an alias as whole words, the longest match first, so
  * "Spectrum Mobile" finds Spectrum Mobile and not Spectrum Business. With `country`, a guide of that country wins;
- * only when none matches there is every country tried.
+ * only when none matches there is every country tried. With `lineType` (the lookup's), a guide of that kind wins
+ * ("Verizon New York" on a landline finds Verizon's landline guide, not its cell codes).
  */
 export function forwardingGuideForCarrier(
   name: string | null | undefined,
   country?: string | null,
+  lineType?: string | null,
 ): ForwardingGuide | undefined {
   const text = ` ${normalize(name ?? '')} `
   if (!text.trim()) return undefined
+  const kind = guideKindForLine(lineType)
   const match = (guides: readonly ForwardingGuide[]) => {
     let best: { guide: ForwardingGuide; length: number } | undefined
     for (const guide of guides) {
@@ -895,7 +1003,22 @@ export function forwardingGuideForCarrier(
     }
     return best?.guide
   }
-  return (country ? match(guidesForCountry(country)) : undefined) ?? match(forwardingGuides)
+  const inKind = (guides: readonly ForwardingGuide[]) => (kind ? match(guides.filter(g => g.kind === kind)) : undefined)
+  const all = country ? guidesForCountry(country) : undefined
+  return (all ? (inKind(all) ?? match(all)) : undefined) ?? inKind(forwardingGuides) ?? match(forwardingGuides)
+}
+
+/**
+ * The carriers of the looked-up line's kind first (a landline: the landline carriers above the cell ones), the rest in
+ * their order; phone systems stay last. Unchanged without a kind.
+ */
+function guidesFirstOfKind(guides: ForwardingGuide[], kind: GuideKind | null): ForwardingGuide[] {
+  if (!kind) return guides
+  const rank = (g: ForwardingGuide) => (g.kind === 'phone_system' ? 2 : g.kind === kind ? 0 : 1)
+  return guides
+    .map((g, i) => ({ g, i }))
+    .sort((a, b) => rank(a.g) - rank(b.g) || a.i - b.i)
+    .map(({ g }) => g)
 }
 
 /**
@@ -906,8 +1029,8 @@ export function forwardingGuideForCarrier(
  * "mobile", "cell", or a small brand on it) never put it first. All the country's guides (guidesForCountry) for an
  * empty search.
  */
-export function searchForwardingGuides(typed: string, country = 'US'): ForwardingGuide[] {
-  const guides = guidesForCountry(country)
+export function searchForwardingGuides(typed: string, country = 'US', lineType?: string | null): ForwardingGuide[] {
+  const guides = guidesFirstOfKind(guidesForCountry(country), guideKindForLine(lineType))
   const query = normalize(typed)
   if (!query) return guides
   const startsWord = (text: string) => ` ${normalize(text)}`.includes(` ${query}`)
@@ -1049,3 +1172,61 @@ function writtenNumber(e164: string): string {
 /** The modes a guide has instructions for. */
 export const guideModes = (guide: ForwardingGuide): ForwardingMode[] =>
   (['forward_conditional', 'forward_all'] as const).filter(m => !!guide.modes[m])
+
+// --- What the guide offers for the mode chosen (LIN-1015) ------------------------------------------------------------
+
+/** The two parts of "the calls you miss": calls not answered, and calls while the line is busy. */
+export type MissedPart = 'no_answer' | 'busy'
+
+/**
+ * The parts of the calls you miss that a guide's codes cover, read from each code's `when` ("Not answered within 20
+ * seconds", "Busy", "Busy or not answered", Verizon's "Calls you miss"). Null when no code says (one code without a
+ * `when`, or a phone system's steps): nothing is claimed missing then.
+ */
+export function coveredMissedParts(steps: DialSteps): MissedPart[] | null {
+  const parts = new Set<MissedPart>()
+  for (const { when } of steps.on) {
+    if (!when) continue
+    if (/not answered|no answer|unanswered|calls you miss/i.test(when)) parts.add('no_answer')
+    if (/busy|calls you miss/i.test(when)) parts.add('busy')
+  }
+  return parts.size ? [...parts] : null
+}
+
+/**
+ * What the forwarding guide shows for the mode the number is set to; one rule for every carrier, country, line type
+ * and phone system (decided in LIN-1015, Janik 2026-12-05: whatever is not, or only partly, available comes with the
+ * matching alternative as a real choice):
+ * - `steps`: the mode has codes or steps. `missing`: the parts of the calls you miss no code covers (no busy code),
+ *   said plainly; empty when all are covered or the guide does not say.
+ * - `switch`: the mode has none, the other mode does: that mode as a one-click choice with its codes (`mode`, the one
+ *   to switch to). A carrier (not a phone system) can still be asked for the mode chosen (`ask`).
+ * - `ask`: neither mode has a way here, or nothing is known: the carrier's own page, a request to send it (`ask`, for a
+ *   carrier) and the assistant's own number as the fallback way.
+ * "Check forwarding" stays the proof under every one of them.
+ */
+export type ForwardingPath = (
+  | { kind: 'steps'; mode: ForwardingMode; missing: MissedPart[] }
+  | { kind: 'switch'; mode: ForwardingMode; ask: boolean }
+  | { kind: 'ask'; ask: boolean }
+) & {
+  /**
+   * The guide's own words that fit this path: next to steps only its `note` (true in every mode); where the mode chosen
+   * has no way, its `missingNote` (what it lacks, what to do instead) before the `note`. Null: nothing to say.
+   */
+  note: string | null
+}
+
+export function forwardingPath(guide: ForwardingGuide, mode: ForwardingMode): ForwardingPath {
+  const carrier = guide.kind !== 'phone_system'
+  if (guide.modes[mode]) {
+    const steps = guide.how === 'dial' ? guide.modes[mode] : undefined
+    const covered = mode === 'forward_conditional' && steps ? coveredMissedParts(steps) : null
+    const missing = covered ? (['no_answer', 'busy'] as const).filter(p => !covered.includes(p)) : []
+    return { kind: 'steps', mode, missing, note: guide.note ?? null }
+  }
+  const note = guide.missingNote ?? guide.note ?? null
+  const other: ForwardingMode = mode === 'forward_all' ? 'forward_conditional' : 'forward_all'
+  if (guide.modes[other]) return { kind: 'switch', mode: other, ask: carrier, note }
+  return { kind: 'ask', ask: carrier, note }
+}

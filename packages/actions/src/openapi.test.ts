@@ -31,6 +31,7 @@ describe('OpenAPI document', () => {
       properties: { callId: { type: 'string' }, at: { type: 'string', format: 'date-time' } },
     })
     expect(doc.paths['/v1/actions/calendar.findSlots']!.post!.parameters).toEqual([])
+    expect(remind.responses).toHaveProperty('400')
     expect(doc.security).toEqual([{ apiKey: [] }])
     expect(doc.servers).toEqual([{ url: 'https://app.example.com' }])
   })
@@ -59,7 +60,7 @@ describe('OpenAPI document', () => {
     expect(Object.keys(call.properties)).not.toContain('hook')
     const schema = (event: 'call_started' | 'during_call_lookup') =>
       doc.webhooks[event].post.requestBody.content['application/json'].schema as { properties: Record<string, unknown> }
-    expect(Object.keys(schema('call_started').properties)).toEqual(expect.arrayContaining(['id', 'event', 'call_id', 'caller_name', 'caller_verified', 'caller_details']))
+    expect(Object.keys(schema('call_started').properties)).toEqual(expect.arrayContaining(['id', 'event', 'call_id', 'caller_name', 'caller_details']))
     expect(Object.keys(schema('during_call_lookup').properties)).toEqual(expect.arrayContaining(['id', 'event', 'lookup', 'values', 'values_text', 'answer', 'answered']))
     expect(Object.keys(schema('during_call_lookup').properties)).not.toContain('test')
   })

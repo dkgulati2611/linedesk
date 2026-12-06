@@ -3,6 +3,8 @@
 // it with assistant.update. The listing and the pages are untrusted text: they go to the model fenced as data
 // (fenceData), the website only through public-fetch.ts (readSite).
 import {
+  type AddressDetailsData,
+  type AddressSuggestionsData,
   businessKinds,
   type BusinessImportData,
   type BusinessLookupFailure,
@@ -15,8 +17,10 @@ import {
   USE_CASE_MAX,
   USE_CASES_MAX,
   languageNames,
+  resolveWorkspaceLanguage,
 } from '@linedesk/actions'
 import { business_lookup_usage, organization, type Tx } from '@linedesk/db'
+import { isUiLocale } from '@linedesk/i18n'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { assistantIn } from './assistants.ts'
@@ -25,8 +29,11 @@ import { type EvaluationModel, evaluationModel } from './evaluations.ts'
 import { serverEnv } from './instance-env.ts'
 import { type Handler, Reject } from './handler-context.ts'
 import {
+  addressOfPlace,
+  autocompleteAddresses,
   type PlaceDetails,
   PlacesError,
+  placeAddressDetails,
   placeArea,
   placeCountry,
   placeDetails,
@@ -46,6 +53,13 @@ export const BUSINESS_SEARCHES_PER_HOUR = 20
 export const BUSINESS_IMPORTS_PER_HOUR = 10
 const searchBudget = createFailureLimiter({ max: BUSINESS_SEARCHES_PER_HOUR, windowMs: 3600_000 })
 const importBudget = createFailureLimiter({ max: BUSINESS_IMPORTS_PER_HOUR, windowMs: 3600_000 })
+/**
+ * Address autocomplete in the number request form (numberRequest.addressSuggestions), per workspace and hour: one
+ * request per pause in typing. Not counted in the daily lookup caps: the form opens only once the plan runs, and Google
+ * bills the keystrokes of a session with its pick (counted there, numberRequest.addressDetails).
+ */
+export const ADDRESS_SUGGESTIONS_PER_HOUR = 60
+const addressBudget = createFailureLimiter({ max: ADDRESS_SUGGESTIONS_PER_HOUR, windowMs: 3600_000 })
 
 /**
  * Business lookups per UTC day, each search and each import (a Places request, or a website read and a model request):
@@ -244,14 +258,23 @@ export function modelProblem(e: unknown): string {
   return 'The language model could not be reached'
 }
 
-type ImportInput = { assistantId: string; placeId?: string; name?: string; website?: string }
+type ImportInput = { assistantId: string; placeId?: string; name?: string; website?: string; language?: string }
+
+/**
+ * The language the proposal is written in (the greeting, and what the model writes): the main language of the
+ * listing's country, which the review saves as the workspace's country (so the assistant speaks it), else the
+ * workspace's. A workspace made from a German IP that imports a Portland plumber greets in English (staging run
+ * 2026-12-05).
+ */
+export const proposalLanguage = (listingCountry: string | null, workspaceLanguage: string): string =>
+  listingCountry ? resolveWorkspaceLanguage({ country: listingCountry }) : workspaceLanguage
 
 async function proposal(
   input: ImportInput,
   model: EvaluationModel | null,
   assistantName: string,
   fallbackName: string,
-  language: string,
+  workspaceLanguage: string,
 ): Promise<BusinessImportData> {
   const notes: string[] = []
   const failures: BusinessLookupFailure[] = []
@@ -262,7 +285,8 @@ async function proposal(
     if (!key) failures.push({ provider: 'business', reason: 'config' })
     else
       try {
-        details = await placeDetails(key, input.placeId, fetch, language)
+        // In the language the owner reads (as the search list): the address and hours they review.
+        details = await placeDetails(key, input.placeId, fetch, searchLanguage(input.language) ?? workspaceLanguage)
       } catch (e) {
         if (!(e instanceof PlacesError && e.reason === 'auth')) throw e
         // LIN-111: report the Places provider failure (reason auth) here, so Server admin › Providers shows it.
@@ -270,6 +294,8 @@ async function proposal(
       }
   }
   const name = details?.displayName?.text || input.name || fallbackName
+  const country = details ? placeCountry(details) : null
+  const language = proposalLanguage(country, workspaceLanguage)
   const website = input.website || details?.websiteUri || null
 
   let pages: SitePage[] = []
@@ -323,7 +349,7 @@ async function proposal(
     name,
     address: details?.formattedAddress ?? null,
     area: answer.area ?? (details ? placeArea(details) : null),
-    country: details ? placeCountry(details) : null,
+    country,
     phone: details?.internationalPhoneNumber ?? null,
     website: readWebsite ?? website,
     hours: placesHoursToSpans(details?.regularOpeningHours?.periods),
@@ -340,6 +366,14 @@ async function proposal(
   }
 }
 
+/**
+ * The language the search lists the listings in, and the chosen listing is read in (its address and hours): the one
+ * the person reads Linedesk in (a US owner whose workspace started out German still sees "Canada", not "Kanada"),
+ * when it is one of the UI languages; else null (the workspace's). What the proposal writes for callers follows the
+ * listing's country instead (proposalLanguage).
+ */
+export const searchLanguage = (language: string | undefined): string | null => (isUiLocale(language) ? language : null)
+
 const workspaceOf = (workspaceId: string | null | undefined) => {
   if (!workspaceId) throw new Reject('no workspace')
   return workspaceId
@@ -347,7 +381,7 @@ const workspaceOf = (workspaceId: string | null | undefined) => {
 
 export const businessHandlers: Record<string, Handler> = {
   /** Read-only: one Text Search, outside any transaction. Without a key it says so instead of failing. */
-  'business.search': async ({ actor }, input: { query: string }) => {
+  'business.search': async ({ actor }, input: { query: string; language?: string }) => {
     const workspaceId = workspaceOf(actor.workspaceId)
     const key = await placesKey()
     if (!key) return { rows: {}, data: { lookup: false, results: [] } satisfies BusinessSearchData }
@@ -362,7 +396,7 @@ export const businessHandlers: Record<string, Handler> = {
             key,
             input.query,
             fetch,
-            (await workspaceLocale(db, workspaceId)).resolvedLanguage,
+            searchLanguage(input.language) ?? (await workspaceLocale(db, workspaceId)).resolvedLanguage,
           ),
         } satisfies BusinessSearchData,
       }
@@ -373,6 +407,51 @@ export const businessHandlers: Record<string, Handler> = {
         return { rows: {}, data: { lookup: false, results: [], failure } satisfies BusinessSearchData }
       }
       if (e instanceof PlacesError) throw new Reject(e.message)
+      throw e
+    }
+  },
+
+  /**
+   * Read-only: one Autocomplete request, in the number's country. Never an error: without a key, over the hourly limit
+   * or when Google fails, `lookup` is false and the owner types the address as before.
+   */
+  'numberRequest.addressSuggestions': async (
+    { actor },
+    input: { query: string; country: string; session: string; language?: string },
+  ) => {
+    const workspaceId = workspaceOf(actor.workspaceId)
+    const none = { rows: {}, data: { lookup: false, results: [] } satisfies AddressSuggestionsData }
+    const key = await placesKey()
+    if (!key || dailyCap() <= 0 || addressBudget.blocked(workspaceId)) return none
+    addressBudget.fail(workspaceId)
+    const language = searchLanguage(input.language) ?? (await workspaceLocale(db, workspaceId)).resolvedLanguage
+    try {
+      const results = await autocompleteAddresses(key, input.query, input.country, input.session, fetch, language)
+      return { rows: {}, data: { lookup: true, results } satisfies AddressSuggestionsData }
+    } catch (e) {
+      if (e instanceof PlacesError) return none
+      throw e
+    }
+  },
+
+  /** Read-only: the picked address's parts (one Place Details, counted like a lookup); null when it can't be read. */
+  'numberRequest.addressDetails': async ({ actor }, input: { placeId: string; session: string; language?: string }) => {
+    const workspaceId = workspaceOf(actor.workspaceId)
+    const none = { rows: {}, data: { address: null } satisfies AddressDetailsData }
+    const key = await placesKey()
+    if (!key) return none
+    try {
+      await spendDailyBudget(workspaceId)
+    } catch (e) {
+      if (e instanceof Reject) return none
+      throw e
+    }
+    const language = searchLanguage(input.language) ?? (await workspaceLocale(db, workspaceId)).resolvedLanguage
+    try {
+      const details = await placeAddressDetails(key, input.placeId, input.session, fetch, language)
+      return { rows: {}, data: { address: addressOfPlace(details) } satisfies AddressDetailsData }
+    } catch (e) {
+      if (e instanceof PlacesError) return none
       throw e
     }
   },

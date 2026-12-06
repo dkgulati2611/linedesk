@@ -102,8 +102,26 @@ export function templateUseCases(template: BusinessTemplateId | null, fromSite: 
   return unique([...templateUseCasesIn(template, language), ...fromSite.filter(l => !any.has(l))])
 }
 
-/** The draft the review starts from. Hours are offered on (the owner unticks them), only when Google has them. */
-export function draftFrom(proposal: BusinessImportData, language = 'en'): ProfileDraft {
+/**
+ * A default greeting (greetingFor with the business's name, in any language) in `language`; null when it is not a
+ * default one (the owner wrote it), so it stays as it is.
+ */
+function defaultGreetingIn(greeting: string, name: string, assistantName: string, language: string): string | null {
+  const business = name.trim()
+  if (!business) return null
+  const isDefault = languageCodes.some(l => greetingFor(business, assistantName, l) === greeting.trim())
+  return isDefault ? greetingFor(business, assistantName, language) : null
+}
+
+/**
+ * The draft the review starts from. Hours are offered on (the owner unticks them), only when Google has them. With
+ * `assistantName`, a default greeting in another language (the one the workspace was made with, from an older API)
+ * starts in `language`, the business's: a Portland plumber found from a German IP greets in English.
+ */
+export function draftFrom(proposal: BusinessImportData, language = 'en', assistantName?: string): ProfileDraft {
+  const greeting =
+    (assistantName !== undefined && defaultGreetingIn(proposal.greeting, proposal.name, assistantName, language)) ||
+    proposal.greeting
   return {
     name: proposal.name,
     address: proposal.address ?? '',
@@ -116,8 +134,8 @@ export function draftFrom(proposal: BusinessImportData, language = 'en'): Profil
     services: proposal.services.join('\n'),
     about: proposal.about,
     useCases: templateUseCases(proposal.template, proposal.useCases, language).join('\n'),
-    greeting: proposal.greeting,
-    greetingFrom: { text: proposal.greeting, name: proposal.name.trim() },
+    greeting,
+    greetingFrom: { text: greeting, name: proposal.name.trim() },
     useHours: !!proposal.hours?.length,
     hours: proposal.hours,
     hoursText: proposal.hoursText,
@@ -135,11 +153,9 @@ export function draftInLanguage(draft: ProfileDraft, language: string, assistant
   const useCases = draft.template
     ? templateUseCases(draft.template, lines(draft.useCases), language).join('\n')
     : draft.useCases
-  const name = draft.name.trim()
-  const isDefault = name && languageCodes.some(l => greetingFor(name, assistantName, l) === draft.greeting.trim())
-  if (!isDefault) return { ...draft, useCases, language }
-  const greeting = greetingFor(name, assistantName, language)
-  return { ...draft, useCases, language, greeting, greetingFrom: { text: greeting, name } }
+  const greeting = defaultGreetingIn(draft.greeting, draft.name, assistantName, language)
+  if (!greeting) return { ...draft, useCases, language }
+  return { ...draft, useCases, language, greeting, greetingFrom: { text: greeting, name: draft.name.trim() } }
 }
 
 /**
@@ -282,8 +298,20 @@ export function instructionsOf(draft: ProfileDraft): string {
 }
 
 /** What is wrong with the draft, per field (shown under it); empty when it can be saved. */
-export function draftProblems(draft: ProfileDraft): Partial<Record<'name' | 'kind' | 'phone' | 'website', string>> {
-  const problems: Partial<Record<'name' | 'kind' | 'phone' | 'website', string>> = {}
+export type ProblemField = 'name' | 'kind' | 'phone' | 'website'
+
+/** The fields' problems to show: a field's once it was changed, all of them once Continue was tried. */
+export function shownProblems(
+  problems: Partial<Record<ProblemField, string>>,
+  touched: ReadonlySet<ProblemField>,
+  tried: boolean,
+): Partial<Record<ProblemField, string>> {
+  if (tried) return problems
+  return Object.fromEntries(Object.entries(problems).filter(([field]) => touched.has(field as ProblemField)))
+}
+
+export function draftProblems(draft: ProfileDraft): Partial<Record<ProblemField, string>> {
+  const problems: Partial<Record<ProblemField, string>> = {}
   const name = draft.name.trim()
     ? workspaceNameProblem(draft.name, i18n())
     : i18n().t('onboarding.business.nameRequired')
@@ -421,3 +449,17 @@ export const timeZoneToSave = (
   const expected = country && follows ? (workspaceTimeZoneFor(country, saved) ?? saved) : saved
   return shown && shown !== expected ? { timeZone: shown } : {}
 }
+
+/**
+ * What the step puts into the cached workspace settings when it saves `locale` (country and/or time zone, as
+ * workspace.updateSettings gets them): the time zone shown is the workspace's from now on, also when it is not sent
+ * because it follows the new country (the API moves it, timeZoneToSave). Without it the next steps read the zone the
+ * workspace had before (Berlin for a Toronto business set up from a browser in Germany) until a reload.
+ */
+export const savedTimeZonePatch = (
+  locale: { timeZone?: string },
+  shown: string | null,
+): { timeZone?: string; timeZoneFollowsCountry?: boolean } => ({
+  ...(shown ? { timeZone: shown } : {}),
+  ...(locale.timeZone ? { timeZoneFollowsCountry: false } : {}),
+})

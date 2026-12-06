@@ -20,6 +20,7 @@ import { i18n } from '../i18n/index.tsx'
 import { useDefaultPhoneCountry } from '../phoneCountry.ts'
 import { readStoredJson, writeStoredJson } from '../safeStorage.ts'
 import { TimeZoneSelect } from '../settings/BusinessHours.tsx'
+import { dayRows, weekGroups } from '../settings/businessHoursModel.ts'
 import { kindOptions } from '../settings/businessKind.ts'
 import { CountrySelect } from '../settings/CountrySelect.tsx'
 import { TextArea, TextInput } from '../settings/fields.tsx'
@@ -41,6 +42,7 @@ import {
   draftProblems,
   looksLikeWebsite,
   manualProposal,
+  type ProblemField,
   type ProfileDraft,
   type ProviderProblem,
   profileSave,
@@ -48,6 +50,8 @@ import {
   providerProblem,
   renameBusiness,
   savedProposal,
+  savedTimeZonePatch,
+  shownProblems,
   shownTimeZone,
   sourcesLine,
   switchKind,
@@ -167,7 +171,11 @@ function FindBusiness({
     const stages: ImportStage[] = input.placeId ? ['listing', 'website', 'writing'] : ['website', 'writing']
     setPhase({ kind: 'loading', what, stages })
     try {
-      const proposal = await callAction<BusinessImportData>('business.import', { assistantId: assistant.id, ...input })
+      const proposal = await callAction<BusinessImportData>('business.import', {
+        assistantId: assistant.id,
+        ...input,
+        language: i18n().locale,
+      })
       const googleLost = proposal.failures.some(isGoogle)
       if (googleLost) setLookupLost(true)
       const review = { kind: 'review' as const, proposal, fromGoogle: !!input.placeId && !googleLost }
@@ -188,7 +196,8 @@ function FindBusiness({
     setError(null)
     setSearching(true)
     try {
-      const found = await callAction<BusinessSearchData>('business.search', { query: text })
+      // The listings in the language the owner reads Linedesk in ("Canada", not the workspace's "Kanada").
+      const found = await callAction<BusinessSearchData>('business.search', { query: text, language: i18n().locale })
       if (!found.lookup) {
         // Business lookup was turned off since the page loaded, or Google refused its key: name and website instead,
         // with who can fix it.
@@ -575,6 +584,14 @@ function FindForm({
   )
 }
 
+/** Continue with a problem: the first field that has one gets the focus, so its line is read out and seen. */
+function focusFirstProblem(problems: Partial<Record<ProblemField, string>>) {
+  const first = (['name', 'kind', 'phone', 'website'] as const).find(f => problems[f])
+  if (!first) return
+  const id = { name: 'ob-biz-name', kind: 'ob-biz-kind', phone: 'ob-biz-phone', website: 'ob-biz-web' }[first]
+  requestAnimationFrame(() => document.getElementById(id)?.focus())
+}
+
 /** "Choose…" until the owner picks one, when the lookup did not tell the kind of business. */
 const NO_KIND = ''
 
@@ -611,17 +628,20 @@ function ReviewProfile({
   const country = businessCountry(pickedCountry, listingCountry, phoneCountry)
   // The workspace's language once this is saved (its country's): the default texts of the draft are in it.
   const language = resolveWorkspaceLanguage({ country })
-  const [draft, setDraft] = useState<ProfileDraft>(() => draftFrom(proposal, language))
+  const [draft, setDraft] = useState<ProfileDraft>(() => draftFrom(proposal, language, assistant.name))
   // Another country picked (or the workspace's loaded): the default texts follow its language, during render.
   if (draft.language !== language) setDraft(draftInLanguage(draft, language, assistant.name))
-  // A workspace on a Linedesk Cloud bill is served only in the sign-up countries: a business elsewhere stops here.
+  // A workspace on a Linedesk Cloud bill is served only in the countries its owner may sign up in (every country but
+  // the excluded ones, invite-only ones for invited addresses): a business elsewhere stops here.
   const served = settings?.servedCountries ?? null
   const notServed = countryNotServed(country, served)
   // The time zone: the workspace's (set when it was made, from its country), the listing's when Google has one, until
   // the owner picks one (Change) or picks another country (the zone then follows it, zoneForCountry).
   const savedZone = settings?.timeZone ?? null
   const [pickedZone, setPickedZone] = useState<string | null>(null)
-  // The website given before (typed by hand or from the listing) shows as set, like the country; Change edits it.
+  // The name and website given before (typed by hand on the page before, or from the listing) show as set, like the
+  // country, so the step does not ask for them twice; Change edits them.
+  const [changingName, setChangingName] = useState(false)
   const [changingWebsite, setChangingWebsite] = useState(false)
   const zone = shownTimeZone(pickedZone, draft, savedZone)
   function pickCountry(next: string) {
@@ -630,11 +650,26 @@ function ReviewProfile({
     if (followed && followed !== zone) setPickedZone(followed)
   }
   const problem = draftProblem(draft)
-  const problems = draftProblems(draft)
-  const set = (change: Partial<ProfileDraft>) => setDraft(d => ({ ...d, ...change }))
+  // A field's problem shows once the owner changed that field or tried Continue, never as the page opens (an empty
+  // kind of business is not a mistake yet).
+  const [tried, setTried] = useState(false)
+  const [touched, setTouched] = useState<ReadonlySet<ProblemField>>(() => new Set())
+  const problems = shownProblems(draftProblems(draft), touched, tried)
+  const touch = (field?: ProblemField) => {
+    if (field && !touched.has(field)) setTouched(new Set([...touched, field]))
+  }
+  const set = (change: Partial<ProfileDraft>, field?: ProblemField) => {
+    touch(field)
+    setDraft(d => ({ ...d, ...change }))
+  }
 
   function save() {
-    if (problem || notServed) return
+    if (notServed) return
+    if (problem) {
+      setTried(true)
+      focusFirstProblem(draftProblems(draft))
+      return
+    }
     const { assistant: changes, hours, rename } = profileSave(draft, assistant.business_profile, businessName)
     void run('assistant.update', { assistantId: assistant.id, ...changes })
     // Saved as set only what the owner picked: a country left as shown stays Automatic, so a number connected later
@@ -645,7 +680,11 @@ function ReviewProfile({
     if (Object.keys(locale).length) {
       void run('workspace.updateSettings', locale)
       // The next step (the assistant) greets and suggests voices in the country's language at once, not after a reload.
-      const patch = { ...locale, ...(locale.country ? explicitCountryPatch(locale.country) : {}) }
+      const patch = {
+        ...locale,
+        ...(locale.country ? explicitCountryPatch(locale.country) : {}),
+        ...savedTimeZonePatch(locale, zone),
+      }
       patchWorkspaceSettings(patch)
       if (patch.resolvedLanguage && patch.resolvedLanguage !== 'en') void preloadVoiceCatalog()
     }
@@ -667,7 +706,7 @@ function ReviewProfile({
     }
     onNext()
   }
-  useSetupKeys({ onEnter: save, onEscape: onBack })
+  useSetupKeys({ onEnter: save })
 
   const heading = fromGoogle
     ? draft.name.trim()
@@ -677,7 +716,7 @@ function ReviewProfile({
       ? t('onboarding.business.review.about', { name: draft.name.trim() })
       : t(word('onboarding.business.review.aboutYours'))
 
-  // A business in a country not served yet: the step stops here. Only the calm "not yet" note and the country (to pick
+  // A business in a country not served: the step stops here. Only the calm "not yet" note and the country (to pick
   // the right one when the listing's is wrong); Back looks the business up again. Nothing else to fill in.
   if (notServed)
     return (
@@ -685,11 +724,9 @@ function ReviewProfile({
         <div className="ob-body">
           <StepHead title={heading} />
           <Note tone="info" title={t('auth.signup.notYetTitle')} role="status">
-            {t('onboarding.business.notServedIn', {
+            {t('onboarding.business.notServedHere', {
               brand: brandName(),
               country: phoneCountryName(country, i18n()),
-              // The countries it is served in (servedCountries), named in the reader's language.
-              countries: i18n().format.list((served ?? []).map(c => phoneCountryName(c, i18n()))),
             })}
           </Note>
           <FormField
@@ -717,12 +754,30 @@ function ReviewProfile({
           <ProblemNote key={f.provider} problem={providerProblem(f, 'listing')} admin={admin} />
         ))}
         <FormField id="ob-biz-name" label={t('onboarding.business.field.name')} error={problems.name}>
-          <TextInput
-            id="ob-biz-name"
-            value={draft.name}
-            onChange={v => setDraft(d => renameBusiness(d, v))}
-            invalid={!!problems.name}
-          />
+          {changingName || !draft.name.trim() || problems.name ? (
+            <TextInput
+              id="ob-biz-name"
+              value={draft.name}
+              onChange={v => {
+                setChangingName(true)
+                touch('name')
+                setDraft(d => renameBusiness(d, v))
+              }}
+              invalid={!!problems.name}
+            />
+          ) : (
+            <span className="ob-biz-country">
+              <span id="ob-biz-name">{draft.name.trim()}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                title={t('onboarding.business.field.nameChangeTip')}
+                onClick={() => setChangingName(true)}
+              >
+                {t('onboarding.business.field.countryChange')}
+              </Button>
+            </span>
+          )}
         </FormField>
         <FormField
           id="ob-biz-kind"
@@ -735,7 +790,11 @@ function ReviewProfile({
             label={t('onboarding.business.field.kind')}
             value={draft.kind ?? NO_KIND}
             options={kindOptions()}
-            onChange={kind => kind && setDraft(d => switchKind(d, kind))}
+            onChange={kind => {
+              if (!kind) return
+              touch('kind')
+              setDraft(d => switchKind(d, kind))
+            }}
           />
         </FormField>
         <div className="ob-biz-pair">
@@ -756,7 +815,7 @@ function ReviewProfile({
               value={draft.phone}
               defaultCountry={country}
               autoComplete="off"
-              onChange={v => set({ phone: v })}
+              onChange={v => set({ phone: v }, 'phone')}
               invalid={!!problems.phone}
             />
           </FormField>
@@ -767,7 +826,7 @@ function ReviewProfile({
                 value={draft.website}
                 onChange={v => {
                   setChangingWebsite(true)
-                  set({ website: v })
+                  set({ website: v }, 'website')
                 }}
                 invalid={!!problems.website}
                 placeholder={t('onboarding.business.field.websitePlaceholder')}
@@ -825,8 +884,9 @@ function ReviewProfile({
             <Checkbox checked={draft.useHours} onChange={v => set({ useHours: v })}>
               {t('onboarding.business.hours.use')}
             </Checkbox>
+            {/* From Google's periods, in the language the owner reads: Google's own text comes in the listing's. */}
             <ul>
-              {draft.hoursText.map(h => (
+              {weekGroups(dayRows(draft.hours)).map(h => (
                 <li key={h}>{h}</li>
               ))}
             </ul>
@@ -876,7 +936,7 @@ function ReviewProfile({
         {/* The greeting with the business's name is saved too; the owner hears and edits it in the next step. */}
         {fromGoogle && <GoogleMapsCredit />}
       </div>
-      <Foot onBack={onBack} onContinue={save} canContinue={!problem} />
+      <Foot onBack={onBack} onContinue={save} />
     </>
   )
 }
